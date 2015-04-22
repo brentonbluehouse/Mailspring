@@ -12,11 +12,9 @@ _ = require 'underscore-plus'
 SearchSuggestionStore = Reflux.createStore
   init: ->
     @_suggestions = []
-    @_searchConstants = {"from": 4, "subject": 2}
     @_query = ""
     @_committedQuery = ""
 
-    @listenTo Actions.searchConstantsChanged, @onSearchConstantsChanged
     @listenTo Actions.searchQueryChanged, @onSearchQueryChanged
     @listenTo Actions.searchQueryCommitted, @onSearchQueryCommitted
     @listenTo Actions.searchBlurred, @onSearchBlurred
@@ -24,11 +22,6 @@ SearchSuggestionStore = Reflux.createStore
   onSearchQueryChanged: (query) ->
     @_query = query
     @repopulate()
-
-  onSearchConstantsChanged: (constants) ->
-    @_searchConstants = constants
-    @trigger()
-    Actions.searchQueryCommitted(@_query)
 
   onSearchQueryCommitted: (query) ->
     @_query = query
@@ -74,8 +67,5 @@ SearchSuggestionStore = Reflux.createStore
 
   suggestions: ->
     @_suggestions
-
-  searchConstants: ->
-    @_searchConstants
 
 module.exports = SearchSuggestionStore

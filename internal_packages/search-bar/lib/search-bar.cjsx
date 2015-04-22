@@ -133,8 +133,9 @@ SearchBar = React.createClass
     # because the user might have clicked an item in the menu. Wait to
     # handle the touch event, then dismiss the menu.
     setTimeout =>
-      @setState focused: false
       Actions.searchBlurred()
+      if @isMounted()
+        @setState(focused: false)
     , 150
 
   _doSearch: ->
