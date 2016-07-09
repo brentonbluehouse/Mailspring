@@ -3,7 +3,5 @@ apps:
     name     : api
     instances: 0
     exec_mode: cluster
-  - script   : packages/nylas-dashboard/app.js
-    name     : dashboard
-    instances: 1
-    exec_mode: cluster
+    env      :
+      PORT: 5100
