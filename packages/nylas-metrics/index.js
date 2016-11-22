@@ -2,7 +2,6 @@ const {env: {NODE_ENV, SIGNALFX_TOKEN}, pid} = process
 const os = require('os')
 const signalfx = require('signalfx')
 
-let newrelicClient = null
 let signalfxClient = null
 
 const MetricTypes = {
@@ -19,7 +18,6 @@ const Metrics = {
 
   startCapturing(name) {
     if (!shouldReport) { return }
-    newrelicClient = require('newrelic')
     signalfxClient = new signalfx.Ingest(SIGNALFX_TOKEN, {
       dimensions: {
         name,
@@ -31,8 +29,6 @@ const Metrics = {
   },
 
   reportError(error) {
-    if (!newrelicClient || !shouldReport) { return }
-    newrelicClient.noticeError(error)
   },
 
   reportMetric({name, value, type, dimensions = {}} = {}) {
