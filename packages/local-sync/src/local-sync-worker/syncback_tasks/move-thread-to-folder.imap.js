@@ -6,17 +6,18 @@ class MoveThreadToFolderIMAP extends SyncbackTask {
     return `MoveThreadToFolder`;
   }
 
-  run(db, imap) {
+  async run(db, imap) {
     const threadId = this.syncbackRequestObject().props.threadId
-    const toFolderId = this.syncbackRequestObject().props.folderId
+    const targetFolderId = this.syncbackRequestObject().props.folderId
 
-    const eachMsg = ({message, box}) => {
-      return db.Folder.findById(toFolderId).then((category) => {
-        return box.moveFromBox(message.folderImapUID, category.name)
-      })
-    }
-
-    return TaskHelpers.forEachMessageInThread({threadId, db, imap, callback: eachMsg})
+    return TaskHelpers.forEachMessageInThread({
+      db,
+      imap,
+      threadId,
+      async callback({message, box}) {
+        return TaskHelpers.moveMessageToFolder({db, box, message, targetFolderId})
+      },
+    })
   }
 }
 module.exports = MoveThreadToFolderIMAP
