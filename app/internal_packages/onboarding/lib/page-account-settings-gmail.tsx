@@ -18,15 +18,14 @@ export default class AccountSettingsPageGmail extends React.Component<{ account:
 
   render() {
     const providerConfig = AccountProviders.find(a => a.provider === this.props.account.provider);
-    const { headerIcon } = providerConfig;
     const goBack = () => OnboardingActions.moveToPreviousPage();
 
     return (
       <OAuthSignInPage
         serviceName="Google"
         providerAuthPageUrl={this._gmailAuthUrl}
+        providerConfig={providerConfig}
         buildAccountFromAuthResponse={buildGmailAccountFromAuthResponse}
-        iconName={headerIcon}
         onSuccess={this.onSuccess}
         onTryAgain={goBack}
       />
