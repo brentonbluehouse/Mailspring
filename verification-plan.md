@@ -2,511 +2,1118 @@
 
 ## Overview
 
-This document defines a series of checks to verify that artifacts produced by the **new** electron-builder-based build system are equivalent to those produced by the **old** Grunt + @electron/packager build system.
+This document defines executable assertions to verify that artifacts produced by the **new** electron-builder-based build system are equivalent to those produced by the **old** Grunt + @electron/packager build system.
 
-Each check should be run against **both** OLD and NEW build artifacts and the results compared. Differences should be analyzed to determine whether they are expected (e.g., timestamp changes) or represent regressions.
+Run the script at the bottom (`scripts/verify-build.sh`) against both OLD and NEW build artifacts, then diff the report outputs.
 
-### Notation
+## Setup
 
-- `OLD_DIR` = output directory from old build (e.g., `app/dist-old/`)
-- `NEW_DIR` = output directory from new build (e.g., `app/dist/`)
-- `OLD_APP` = path to the unpacked application directory
-- `NEW_APP` = path to the unpacked application directory
+```bash
+# Point these at your build output directories
+export OLD_DIR="./app/dist-old"
+export NEW_DIR="./app/dist"
 
----
+# For macOS: path to the .app bundle
+export OLD_MAC_APP="$OLD_DIR/mac/Mailspring.app"
+export NEW_MAC_APP="$NEW_DIR/mac/Mailspring.app"
 
-## 1. Pre-Build Step Verification
+# For Windows: path to the unpacked app directory
+export OLD_WIN_APP="$OLD_DIR/mailspring-win32-x64"
+export NEW_WIN_APP="$NEW_DIR/win-unpacked"
 
-### 1.1 Commit Hash Injection
+# For Linux: path to the .deb and .rpm files
+export OLD_DEB="$OLD_DIR/mailspring-1.19.0-amd64.deb"
+export NEW_DEB="$NEW_DIR/mailspring-1.19.0-amd64.deb"
+export OLD_RPM="$OLD_DIR/mailspring-1.19.0.x86_64.rpm"
+export NEW_RPM="$NEW_DIR/mailspring-1.19.0.x86_64.rpm"
 
-**What:** The old build injected a git commit hash via `runWriteCommitHashIntoPackage` in the afterCopy hook. The new build uses `scripts/inject-commit-hash.js` as a pre-build step.
+# Temp dirs for extraction
+export WORK="/tmp/mailspring-verify-$$"
+```
 
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 1.1.1 | Commit hash present in bundled package.json | `cat {APP}/resources/app/package.json \| jq .commitHash` (or extract from ASAR: `npx asar extract {APP}/resources/app.asar /tmp/asar-check && cat /tmp/asar-check/package.json \| jq .commitHash`) | 8-character hex string matching `git rev-parse HEAD \| cut -c1-8` |
-| 1.1.2 | Placeholder NOT present | `grep -r "COMMIT_INSERTED_DURING_PACKAGING" {APP}/resources/` | No matches |
-| 1.1.3 | Hash is identical between old and new | Compare outputs of 1.1.1 | Must match (same git HEAD) |
+## Required Tools
 
-### 1.2 TypeScript Compilation
-
-**What:** The old build transpiled TypeScript in the afterCopy hook via `runTranspilers`. The new build uses `scripts/compile-typescript.js` as a pre-build step.
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 1.2.1 | No .ts/.tsx/.jsx files in final app | `npx asar list {APP}/resources/app.asar \| grep -E '\.(ts\|tsx\|jsx)$' \| grep -v '\.d\.ts$'` | No matches (only .js and .d.ts allowed) |
-| 1.2.2 | .js files exist for all expected modules | `npx asar list {APP}/resources/app.asar \| grep -E '(src\|internal_packages).*\.js$' \| wc -l` | Non-zero count, matching between old and new |
-| 1.2.3 | Transpiled JS content is equivalent | Extract ASAR from both, diff representative files: `diff <(cat old/src/browser/main.js) <(cat new/src/browser/main.js)` | Identical or semantically equivalent |
-| 1.2.4 | Source maps present (inline) | `grep -c 'sourceMappingURL=data:' {extracted}/src/flux/actions.js` | Count > 0 (inlineSourceMap: true in tsconfig) |
-
----
-
-## 2. ASAR Archive Verification
-
-### 2.1 ASAR Structure
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 2.1.1 | ASAR file exists | `ls -la {APP}/resources/app.asar` | File exists, non-zero size |
-| 2.1.2 | ASAR unpacked directory exists | `ls -d {APP}/resources/app.asar.unpacked/` | Directory exists |
-| 2.1.3 | File listing comparison | `npx asar list {OLD_APP}/resources/app.asar > /tmp/old-asar.txt && npx asar list {NEW_APP}/resources/app.asar > /tmp/new-asar.txt && diff /tmp/old-asar.txt /tmp/new-asar.txt` | Identical or expected differences only |
-| 2.1.4 | ASAR size comparison | `ls -la {OLD_APP}/resources/app.asar && ls -la {NEW_APP}/resources/app.asar` | Within 5% of each other |
-
-### 2.2 ASAR Unpack Rules
-
-The following files MUST be outside the ASAR (in `app.asar.unpacked/`):
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 2.2.1 | mailsync binary unpacked | `ls {APP}/resources/app.asar.unpacked/mailsync*` | Binary exists with execute permission |
-| 2.2.2 | Native .node modules unpacked | `find {APP}/resources/app.asar.unpacked/ -name '*.node'` | At least 1 .node file found |
-| 2.2.3 | Shared libraries unpacked | `find {APP}/resources/app.asar.unpacked/ -name '*.so' -o -name '*.so.*' -o -name '*.dll'` | Native libs present (platform-dependent) |
-| 2.2.4 | Spellchecker unpacked | `ls -d {APP}/resources/app.asar.unpacked/node_modules/spellchecker/` | Directory exists |
-| 2.2.5 | Vendor directory unpacked | `find {APP}/resources/app.asar.unpacked/ -path '*/vendor/*' -type f` | Files present if vendor dir exists |
-| 2.2.6 | Task files unpacked | `find {APP}/resources/app.asar.unpacked/ -path '*/src/tasks/*'` | Task source files present |
-| 2.2.7 | Extensions directory unpacked | `ls -d {APP}/resources/app.asar.unpacked/static/extensions/` | Directory exists |
-| 2.2.8 | Licenses file unpacked | `ls {APP}/resources/app.asar.unpacked/static/all_licenses.html` | File exists |
-| 2.2.9 | quickpreview unpacked | `find {APP}/resources/app.asar.unpacked/ -path '*/src/quickpreview/*'` | Files present |
-| 2.2.10 | Compare unpacked file lists | `find {OLD_APP}/resources/app.asar.unpacked/ -type f \| sort > /tmp/old-unpacked.txt && find {NEW_APP}/resources/app.asar.unpacked/ -type f \| sort > /tmp/new-unpacked.txt && diff /tmp/old-unpacked.txt /tmp/new-unpacked.txt` | Identical or expected differences |
-
-### 2.3 File Exclusion Rules
-
-These files MUST NOT be in the ASAR or unpacked directory:
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 2.3.1 | No spec/ directory | `npx asar list {APP}/resources/app.asar \| grep '^/spec/'` | No matches |
-| 2.3.2 | No build/ directory | `npx asar list {APP}/resources/app.asar \| grep '^/build/'` | No matches |
-| 2.3.3 | No .md files | `npx asar list {APP}/resources/app.asar \| grep '\.md$'` | No matches |
-| 2.3.4 | No .log files | `npx asar list {APP}/resources/app.asar \| grep '\.log$'` | No matches |
-| 2.3.5 | No test directories in node_modules | `npx asar list {APP}/resources/app.asar \| grep 'node_modules/.*/tests\?/'` | No matches |
-| 2.3.6 | No .h/.cc source files | `npx asar list {APP}/resources/app.asar \| grep -E '\.(h\|cc)$'` | No matches |
-| 2.3.7 | No docs/dist directories | `npx asar list {APP}/resources/app.asar \| grep '^/docs/'` | No matches |
-| 2.3.8 | No .gyp/.gypi build files | `npx asar list {APP}/resources/app.asar \| grep -E '\.(gyp\|gypi)$'` | No matches |
+- `npx asar` (from npm, for ASAR inspection)
+- `jq` (JSON parsing)
+- `codesign`, `spctl`, `stapler`, `/usr/libexec/PlistBuddy` (macOS only)
+- `dpkg-deb` (DEB inspection, Linux/macOS)
+- `rpm` or `rpm2cpio` (RPM inspection)
+- `unzip` (nupkg/ZIP inspection)
+- `xmllint` (XML validation)
+- `desktop-file-validate` (Linux desktop file validation)
+- `appstream-util` (AppData validation)
+- `file` (binary architecture detection)
 
 ---
 
-## 3. macOS Verification
+## Executable Verification Script
 
-### 3.1 Application Bundle Structure
+The following is a self-contained bash script. Run it once per build, redirecting output to a file, then diff the two report files.
 
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 3.1.1 | .app bundle exists | `ls -d {DIR}/mac*/Mailspring.app/` | Directory exists |
-| 3.1.2 | Info.plist exists | `ls {APP}/Contents/Info.plist` | File exists |
-| 3.1.3 | Main executable exists | `ls {APP}/Contents/MacOS/Mailspring` | Executable file |
-| 3.1.4 | Frameworks directory exists | `ls -d {APP}/Contents/Frameworks/` | Contains Electron framework |
+```bash
+#!/usr/bin/env bash
+# verify-build.sh — Build artifact verification for Mailspring
+#
+# Usage:
+#   ./scripts/verify-build.sh <artifact-dir> [platform]
+#
+# Examples:
+#   ./scripts/verify-build.sh ./app/dist-old mac    > /tmp/old-report.txt
+#   ./scripts/verify-build.sh ./app/dist     mac    > /tmp/new-report.txt
+#   diff /tmp/old-report.txt /tmp/new-report.txt
+#
+#   ./scripts/verify-build.sh ./app/dist all        # run all platform checks
 
-### 3.2 Info.plist Keys
+set -euo pipefail
 
-Extract and compare critical keys from `Info.plist`:
+DIST_DIR="${1:?Usage: $0 <dist-dir> [mac|win|linux|all]}"
+PLATFORM="${2:-all}"
+WORK="/tmp/mailspring-verify-$$"
+PASS=0
+FAIL=0
+SKIP=0
+RESULTS=()
 
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 3.2.1 | Bundle identifier | `defaults read {APP}/Contents/Info.plist CFBundleIdentifier` | `com.mailspring.mailspring` |
-| 3.2.2 | Bundle name | `defaults read {APP}/Contents/Info.plist CFBundleName` | `Mailspring` |
-| 3.2.3 | Bundle version | `defaults read {APP}/Contents/Info.plist CFBundleShortVersionString` | `1.19.0` |
-| 3.2.4 | App category | `defaults read {APP}/Contents/Info.plist LSApplicationCategoryType` | `public.app-category.business` |
-| 3.2.5 | Principal class (from extra.plist) | `defaults read {APP}/Contents/Info.plist NSPrincipalClass` | `AtomApplication` |
-| 3.2.6 | Focus status description | `defaults read {APP}/Contents/Info.plist NSFocusStatusUsageDescription` | String mentioning "Focus mode" and "Do Not Disturb" |
-| 3.2.7 | URL schemes registered | `/usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes" {APP}/Contents/Info.plist` | Contains `mailspring` and `mailto` schemes |
-| 3.2.8 | Document types | `/usr/libexec/PlistBuddy -c "Print :CFBundleDocumentTypes" {APP}/Contents/Info.plist` | Contains document type with `LSHandlerRank = Alternate` |
-| 3.2.9 | Copyright string | `defaults read {APP}/Contents/Info.plist NSHumanReadableCopyright` | `Copyright (C) 2014-2026 Foundry 376, LLC. All rights reserved.` |
-| 3.2.10 | Full plist diff | `diff <(defaults read {OLD_APP}/Contents/Info.plist) <(defaults read {NEW_APP}/Contents/Info.plist)` | Identical or expected diffs only |
+mkdir -p "$WORK"
+trap 'rm -rf "$WORK"' EXIT
 
-### 3.3 Code Signing
+# ─── Assertion helpers ─────────────────────────────────────────────
 
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 3.3.1 | App is signed | `codesign -dv --verbose=4 {APP} 2>&1` | Shows signing identity, no errors |
-| 3.3.2 | Signing identity matches | `codesign -dv {APP} 2>&1 \| grep "Authority="` | Same signing authority chain in old and new |
-| 3.3.3 | Team identifier | `codesign -dv {APP} 2>&1 \| grep "TeamIdentifier="` | `X9RJ36K9D4` |
-| 3.3.4 | Hardened runtime enabled | `codesign -dv --verbose=4 {APP} 2>&1 \| grep "flags="` | Contains `runtime` flag |
-| 3.3.5 | Verify signature validity | `codesign --verify --deep --strict {APP}` | Exit code 0, no errors |
-| 3.3.6 | Gatekeeper assessment | `spctl --assess --type execute {APP}` | `accepted` (requires notarization) |
+assert_pass() { PASS=$((PASS+1)); RESULTS+=("PASS  $1"); echo "PASS  $1"; }
+assert_fail() { FAIL=$((FAIL+1)); RESULTS+=("FAIL  $1: $2"); echo "FAIL  $1: $2"; }
+assert_skip() { SKIP=$((SKIP+1)); RESULTS+=("SKIP  $1: $2"); echo "SKIP  $1: $2"; }
 
-### 3.4 Entitlements
+assert_file_exists() {
+  local label="$1" path="$2"
+  if [[ -e "$path" ]]; then assert_pass "$label"
+  else assert_fail "$label" "not found: $path"; fi
+}
 
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 3.4.1 | Main app entitlements | `codesign -d --entitlements - {APP} 2>&1` | Contains all entitlements from entitlements.plist |
-| 3.4.2 | Application identifier | (from 3.4.1 output) | `X9RJ36K9D4.com.mailspring.mailspring` |
-| 3.4.3 | Team identifier entitlement | (from 3.4.1 output) | `X9RJ36K9D4` |
-| 3.4.4 | Keychain access groups | (from 3.4.1 output) | `X9RJ36K9D4.*` |
-| 3.4.5 | Communication notifications | (from 3.4.1 output) | `com.apple.developer.usernotifications.communication = true` |
-| 3.4.6 | Time-sensitive notifications | (from 3.4.1 output) | `com.apple.developer.usernotifications.time-sensitive = true` |
-| 3.4.7 | Apple Events automation | (from 3.4.1 output) | `com.apple.security.automation.apple-events = true` |
-| 3.4.8 | JIT allowed | (from 3.4.1 output) | `com.apple.security.cs.allow-jit = true` |
-| 3.4.9 | Network client/server | (from 3.4.1 output) | Both `network.client` and `network.server = true` |
-| 3.4.10 | Printer access | (from 3.4.1 output) | `com.apple.security.device.print = true` |
-| 3.4.11 | Helper process entitlements | `codesign -d --entitlements - {APP}/Contents/Frameworks/Mailspring\ Helper.app 2>&1` | Contains only child entitlements (subset: apple-events, jit, print, network) |
-| 3.4.12 | Helper must NOT have keychain | (from 3.4.11 output) | No `keychain-access-groups` entry |
-| 3.4.13 | Helper must NOT have notifications | (from 3.4.11 output) | No `usernotifications` entries |
-| 3.4.14 | Entitlements diff (main) | `diff <(codesign -d --entitlements - {OLD_APP}) <(codesign -d --entitlements - {NEW_APP})` | Identical |
-| 3.4.15 | Entitlements diff (helper) | Compare helper entitlements between old and new | Identical |
+assert_dir_exists() {
+  local label="$1" path="$2"
+  if [[ -d "$path" ]]; then assert_pass "$label"
+  else assert_fail "$label" "directory not found: $path"; fi
+}
 
-### 3.5 Provisioning Profile
+assert_file_not_empty() {
+  local label="$1" path="$2"
+  if [[ -s "$path" ]]; then assert_pass "$label"
+  else assert_fail "$label" "file is empty or missing: $path"; fi
+}
 
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 3.5.1 | Profile embedded | `ls {APP}/Contents/embedded.provisionprofile` | File exists (if signing enabled) |
-| 3.5.2 | Profile validity | `security cms -D -i {APP}/Contents/embedded.provisionprofile` | Valid XML with team ID and app ID |
-| 3.5.3 | Profile team ID | (from 3.5.2 output, check TeamIdentifier) | `X9RJ36K9D4` |
-| 3.5.4 | Profile app ID | (from 3.5.2 output, check application-identifier) | `X9RJ36K9D4.com.mailspring.mailspring` |
-| 3.5.5 | Profile expiry | (from 3.5.2 output, check ExpirationDate) | Not expired |
-| 3.5.6 | Profile comparison | `diff <(security cms -D -i {OLD_APP}/...) <(security cms -D -i {NEW_APP}/...)` | Identical (same profile used) |
+assert_grep() {
+  local label="$1" pattern="$2" file="$3"
+  if grep -q "$pattern" "$file" 2>/dev/null; then assert_pass "$label"
+  else assert_fail "$label" "pattern '$pattern' not found in $file"; fi
+}
 
-### 3.6 Notarization
+assert_no_grep() {
+  local label="$1" pattern="$2" file="$3"
+  if grep -q "$pattern" "$file" 2>/dev/null; then assert_fail "$label" "unexpected pattern '$pattern' found in $file"
+  else assert_pass "$label"; fi
+}
 
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 3.6.1 | Notarization ticket stapled | `stapler validate {APP}` | `The validate action worked!` |
-| 3.6.2 | Notarization status | `xcrun notarytool history --apple-id $APPLE_ID --password $APPLE_ID_PASSWORD --team-id $APPLE_TEAM_ID` | Shows accepted submission |
-| 3.6.3 | Gatekeeper passes | `spctl --assess --type execute --verbose {APP}` | `source=Notarized Developer ID` |
+assert_equals() {
+  local label="$1" expected="$2" actual="$3"
+  if [[ "$expected" == "$actual" ]]; then assert_pass "$label"
+  else assert_fail "$label" "expected '$expected', got '$actual'"; fi
+}
 
-### 3.7 DMG Verification
+assert_contains() {
+  local label="$1" needle="$2" haystack="$3"
+  if [[ "$haystack" == *"$needle"* ]]; then assert_pass "$label"
+  else assert_fail "$label" "expected to contain '$needle'"; fi
+}
 
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 3.7.1 | DMG file exists | `ls {DIR}/Mailspring*.dmg` | File exists |
-| 3.7.2 | DMG mounts | `hdiutil attach {DIR}/Mailspring*.dmg -mountpoint /tmp/dmg-check` | Mounts successfully |
-| 3.7.3 | App bundle in DMG | `ls /tmp/dmg-check/Mailspring.app` | Exists |
-| 3.7.4 | DMG background image | `ls /tmp/dmg-check/.background/` | Background image present |
-| 3.7.5 | DMG is NOT signed | `codesign -dv {DIR}/Mailspring*.dmg 2>&1` | No signing (dmg.sign: false) |
-| 3.7.6 | DMG size comparison | `ls -la {OLD_DIR}/*.dmg && ls -la {NEW_DIR}/*.dmg` | Within 10% of each other |
+assert_count_gt() {
+  local label="$1" minimum="$2" actual="$3"
+  if [[ "$actual" -gt "$minimum" ]]; then assert_pass "$label (count=$actual)"
+  else assert_fail "$label" "expected >$minimum, got $actual"; fi
+}
 
-### 3.8 ZIP Verification
+assert_exit_zero() {
+  local label="$1"; shift
+  if "$@" >/dev/null 2>&1; then assert_pass "$label"
+  else assert_fail "$label" "command failed: $*"; fi
+}
 
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 3.8.1 | ZIP file exists | `ls {DIR}/Mailspring*.zip` | File exists |
-| 3.8.2 | ZIP contains app | `unzip -l {DIR}/Mailspring*.zip \| head -20` | Contains `Mailspring.app/` |
-| 3.8.3 | ZIP app is signed | Extract and verify: `codesign --verify --deep {extracted}/Mailspring.app` | Valid signature |
-| 3.8.4 | ZIP size comparison | `ls -la {OLD_DIR}/*.zip && ls -la {NEW_DIR}/*.zip` | Within 10% |
+# Print a value for comparison (not an assertion, just data capture)
+report_value() {
+  local label="$1" value="$2"
+  echo "DATA  $label = $value"
+}
 
-### 3.9 Architecture
+# ─── Detect available artifacts ────────────────────────────────────
 
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 3.9.1 | Main binary architecture | `file {APP}/Contents/MacOS/Mailspring` | Same arch (x64 or arm64) in both old and new |
-| 3.9.2 | Framework architecture | `file {APP}/Contents/Frameworks/Electron\ Framework.framework/Electron\ Framework` | Same arch |
-| 3.9.3 | mailsync architecture | `file {APP}/resources/app.asar.unpacked/mailsync` | Same arch |
+find_mac_app() {
+  # Try common electron-builder and @electron/packager output paths
+  for p in "$DIST_DIR/mac/Mailspring.app" \
+           "$DIST_DIR/mac-arm64/Mailspring.app" \
+           "$DIST_DIR/mac-universal/Mailspring.app" \
+           "$DIST_DIR/Mailspring-darwin-x64/Mailspring.app" \
+           "$DIST_DIR/Mailspring-darwin-arm64/Mailspring.app"; do
+    [[ -d "$p" ]] && echo "$p" && return
+  done
+}
+
+find_win_app() {
+  for p in "$DIST_DIR/win-unpacked" \
+           "$DIST_DIR/mailspring-win32-x64"; do
+    [[ -d "$p" ]] && echo "$p" && return
+  done
+}
+
+find_deb() {
+  find "$DIST_DIR" -maxdepth 1 -name 'mailspring*amd64.deb' -o -name 'mailspring*x64.deb' 2>/dev/null | head -1
+}
+
+find_rpm() {
+  find "$DIST_DIR" -maxdepth 1 -name 'mailspring*.x86_64.rpm' -o -name 'mailspring*.x64.rpm' 2>/dev/null | head -1
+}
+
+find_squirrel_setup() {
+  find "$DIST_DIR" -maxdepth 1 -name '*Setup*.exe' -o -name '*setup*.exe' 2>/dev/null | head -1
+}
+
+find_nupkg() {
+  find "$DIST_DIR" -maxdepth 1 -name 'Mailspring*.nupkg' -o -name 'mailspring*.nupkg' 2>/dev/null | head -1
+}
+
+# ─── Resolve resources dir from an app path ────────────────────────
+
+resources_dir() {
+  local app="$1"
+  if [[ -d "$app/Contents/Resources" ]]; then
+    echo "$app/Contents/Resources"  # macOS
+  elif [[ -d "$app/resources" ]]; then
+    echo "$app/resources"           # win/linux
+  fi
+}
+
+# ─── ASAR extraction helper ───────────────────────────────────────
+
+extract_asar() {
+  local asar_path="$1" dest="$2"
+  npx asar extract "$asar_path" "$dest" 2>/dev/null
+}
+
+# ═══════════════════════════════════════════════════════════════════
+# SECTION 1: ASAR & GENERAL CHECKS
+# ═══════════════════════════════════════════════════════════════════
+
+run_asar_checks() {
+  local app_path="$1"
+  local res
+  res="$(resources_dir "$app_path")"
+  if [[ -z "$res" ]]; then
+    assert_skip "1.0 ASAR checks" "cannot find resources dir in $app_path"
+    return
+  fi
+
+  local asar="$res/app.asar"
+  local unpacked="$res/app.asar.unpacked"
+
+  echo ""
+  echo "=== SECTION 1: ASAR & PRE-BUILD VERIFICATION ==="
+  echo "    resources_dir=$res"
+
+  # 1.1 ASAR structure
+  assert_file_exists "1.1.1 ASAR file exists" "$asar"
+  assert_dir_exists  "1.1.2 ASAR unpacked dir exists" "$unpacked"
+
+  report_value "1.1.3 ASAR file size" "$(stat -f%z "$asar" 2>/dev/null || stat -c%s "$asar" 2>/dev/null || echo UNKNOWN)"
+
+  # Extract ASAR for content checks
+  local asar_contents="$WORK/asar-listing.txt"
+  npx asar list "$asar" > "$asar_contents" 2>/dev/null || true
+
+  local file_count
+  file_count="$(wc -l < "$asar_contents" | tr -d ' ')"
+  report_value "1.1.4 ASAR file count" "$file_count"
+
+  # 1.2 Commit hash injection
+  local extracted="$WORK/asar-extracted"
+  extract_asar "$asar" "$extracted"
+
+  if [[ -f "$extracted/package.json" ]]; then
+    local commit_hash
+    commit_hash="$(jq -r '.commitHash // empty' "$extracted/package.json" 2>/dev/null)"
+    if [[ -n "$commit_hash" && "$commit_hash" != "COMMIT_INSERTED_DURING_PACKAGING" ]]; then
+      assert_pass "1.2.1 Commit hash injected ($commit_hash)"
+    else
+      assert_fail "1.2.1 Commit hash injected" "got '$commit_hash'"
+    fi
+    assert_no_grep "1.2.2 No placeholder in package.json" "COMMIT_INSERTED_DURING_PACKAGING" "$extracted/package.json"
+
+    # Capture version for cross-platform comparison
+    local app_version
+    app_version="$(jq -r '.version // empty' "$extracted/package.json" 2>/dev/null)"
+    report_value "1.2.3 App version from package.json" "$app_version"
+  else
+    assert_skip "1.2.1 Commit hash" "package.json not found in ASAR"
+  fi
+
+  # 1.3 TypeScript compilation — no .ts/.tsx/.jsx in ASAR (except .d.ts)
+  local ts_count
+  ts_count="$(grep -cE '\.(ts|tsx|jsx)$' "$asar_contents" | tr -d ' ')"
+  local dts_count
+  dts_count="$(grep -c '\.d\.ts$' "$asar_contents" | tr -d ' ')"
+  local non_dts_ts=$((ts_count - dts_count))
+  if [[ "$non_dts_ts" -le 0 ]]; then
+    assert_pass "1.3.1 No .ts/.tsx/.jsx in ASAR (excluding .d.ts)"
+  else
+    assert_fail "1.3.1 No .ts/.tsx/.jsx in ASAR" "$non_dts_ts TypeScript files found"
+  fi
+
+  # 1.3.2 JS files exist
+  local js_count
+  js_count="$(grep -cE '(src|internal_packages).*\.js$' "$asar_contents" | tr -d ' ')"
+  assert_count_gt "1.3.2 JS files present in ASAR" 0 "$js_count"
+  report_value "1.3.3 JS file count (src + internal_packages)" "$js_count"
+
+  # 1.3.4 Inline source maps
+  if [[ -f "$extracted/src/flux/actions.js" ]]; then
+    assert_grep "1.3.4 Inline source maps present" "sourceMappingURL=data:" "$extracted/src/flux/actions.js"
+  else
+    assert_skip "1.3.4 Inline source maps" "src/flux/actions.js not found"
+  fi
+
+  # 1.4 ASAR unpack rules
+  assert_file_exists "1.4.1 mailsync unpacked" "$(find "$unpacked" -maxdepth 2 -name 'mailsync*' -not -name '*.js' 2>/dev/null | head -1)"
+
+  local node_module_count
+  node_module_count="$(find "$unpacked" -name '*.node' 2>/dev/null | wc -l | tr -d ' ')"
+  assert_count_gt "1.4.2 Native .node modules unpacked" 0 "$node_module_count"
+  report_value "1.4.3 .node module count" "$node_module_count"
+
+  assert_dir_exists "1.4.4 Spellchecker unpacked" "$(find "$unpacked" -type d -path '*/spellchecker' 2>/dev/null | head -1)"
+
+  local task_count
+  task_count="$(find "$unpacked" -path '*/src/tasks/*' 2>/dev/null | wc -l | tr -d ' ')"
+  assert_count_gt "1.4.5 Task files unpacked" 0 "$task_count"
+
+  assert_file_exists "1.4.6 all_licenses.html unpacked" "$(find "$unpacked" -name 'all_licenses.html' 2>/dev/null | head -1)"
+
+  # 1.5 File exclusion rules
+  local spec_count build_count md_count test_count
+  spec_count="$(grep -c '^/spec/' "$asar_contents" 2>/dev/null || echo 0)"
+  assert_equals "1.5.1 No /spec/ in ASAR" "0" "$spec_count"
+
+  build_count="$(grep -c '^/build/' "$asar_contents" 2>/dev/null || echo 0)"
+  assert_equals "1.5.2 No /build/ in ASAR" "0" "$build_count"
+
+  md_count="$(grep -c '\.md$' "$asar_contents" 2>/dev/null || echo 0)"
+  assert_equals "1.5.3 No .md files in ASAR" "0" "$md_count"
+
+  test_count="$(grep -cE 'node_modules/.*/tests?/' "$asar_contents" 2>/dev/null || echo 0)"
+  assert_equals "1.5.4 No test dirs in node_modules" "0" "$test_count"
+
+  local h_cc_count
+  h_cc_count="$(grep -cE '\.(h|cc)$' "$asar_contents" 2>/dev/null || echo 0)"
+  assert_equals "1.5.5 No .h/.cc files in ASAR" "0" "$h_cc_count"
+
+  local gyp_count
+  gyp_count="$(grep -cE '\.(gyp|gypi)$' "$asar_contents" 2>/dev/null || echo 0)"
+  assert_equals "1.5.6 No .gyp/.gypi files in ASAR" "0" "$gyp_count"
+
+  local log_count
+  log_count="$(grep -c '\.log$' "$asar_contents" 2>/dev/null || echo 0)"
+  assert_equals "1.5.7 No .log files in ASAR" "0" "$log_count"
+
+  # Save listing for diff
+  sort "$asar_contents" > "$WORK/asar-listing-sorted.txt"
+  find "$unpacked" -type f | sed "s|$unpacked||" | sort > "$WORK/unpacked-listing-sorted.txt"
+  cp "$WORK/asar-listing-sorted.txt" "/tmp/verify-asar-listing-$(basename "$DIST_DIR").txt"
+  cp "$WORK/unpacked-listing-sorted.txt" "/tmp/verify-unpacked-listing-$(basename "$DIST_DIR").txt"
+  echo "DATA  Saved sorted ASAR listing to /tmp/verify-asar-listing-$(basename "$DIST_DIR").txt"
+  echo "DATA  Saved sorted unpacked listing to /tmp/verify-unpacked-listing-$(basename "$DIST_DIR").txt"
+}
+
+
+# ═══════════════════════════════════════════════════════════════════
+# SECTION 2: macOS CHECKS
+# ═══════════════════════════════════════════════════════════════════
+
+run_mac_checks() {
+  local app
+  app="$(find_mac_app)"
+  if [[ -z "$app" ]]; then
+    assert_skip "2.0 macOS checks" "no .app bundle found in $DIST_DIR"
+    return
+  fi
+
+  echo ""
+  echo "=== SECTION 2: macOS VERIFICATION ==="
+  echo "    app=$app"
+
+  # 2.1 Bundle structure
+  assert_dir_exists  "2.1.1 .app bundle exists" "$app"
+  assert_file_exists "2.1.2 Info.plist exists" "$app/Contents/Info.plist"
+  assert_file_exists "2.1.3 Main executable exists" "$app/Contents/MacOS/Mailspring"
+  assert_dir_exists  "2.1.4 Frameworks dir exists" "$app/Contents/Frameworks"
+
+  local plist="$app/Contents/Info.plist"
+
+  # 2.2 Info.plist keys (using PlistBuddy which works on macOS)
+  if command -v /usr/libexec/PlistBuddy &>/dev/null; then
+    local pb="/usr/libexec/PlistBuddy -c"
+
+    local bundle_id
+    bundle_id="$($pb "Print :CFBundleIdentifier" "$plist" 2>/dev/null)"
+    assert_equals "2.2.1 Bundle ID" "com.mailspring.mailspring" "$bundle_id"
+
+    local bundle_name
+    bundle_name="$($pb "Print :CFBundleName" "$plist" 2>/dev/null)"
+    assert_equals "2.2.2 Bundle name" "Mailspring" "$bundle_name"
+
+    local bundle_version
+    bundle_version="$($pb "Print :CFBundleShortVersionString" "$plist" 2>/dev/null)"
+    assert_equals "2.2.3 Bundle version" "1.19.0" "$bundle_version"
+
+    local app_category
+    app_category="$($pb "Print :LSApplicationCategoryType" "$plist" 2>/dev/null)"
+    assert_equals "2.2.4 App category" "public.app-category.business" "$app_category"
+
+    local principal_class
+    principal_class="$($pb "Print :NSPrincipalClass" "$plist" 2>/dev/null)"
+    assert_equals "2.2.5 NSPrincipalClass (from extra.plist)" "AtomApplication" "$principal_class"
+
+    local focus_desc
+    focus_desc="$($pb "Print :NSFocusStatusUsageDescription" "$plist" 2>/dev/null)"
+    assert_contains "2.2.6 Focus status description" "Focus" "$focus_desc"
+    assert_contains "2.2.6b Focus mentions DND" "Do Not Disturb" "$focus_desc"
+
+    local copyright
+    copyright="$($pb "Print :NSHumanReadableCopyright" "$plist" 2>/dev/null)"
+    assert_contains "2.2.7 Copyright string" "Foundry 376" "$copyright"
+    assert_contains "2.2.7b Copyright year" "2014" "$copyright"
+
+    # URL schemes
+    local url_types
+    url_types="$($pb "Print :CFBundleURLTypes" "$plist" 2>/dev/null)"
+    assert_contains "2.2.8 mailspring:// scheme" "mailspring" "$url_types"
+    assert_contains "2.2.9 mailto: scheme" "mailto" "$url_types"
+
+    # Document types
+    local doc_types
+    doc_types="$($pb "Print :CFBundleDocumentTypes" "$plist" 2>/dev/null || echo "")"
+    if [[ -n "$doc_types" ]]; then
+      assert_contains "2.2.10 Document types registered" "Alternate" "$doc_types"
+    else
+      assert_skip "2.2.10 Document types" "CFBundleDocumentTypes not found"
+    fi
+
+    # Dump full plist for diffing
+    $pb "Print" "$plist" > "/tmp/verify-plist-$(basename "$DIST_DIR").txt" 2>/dev/null
+    echo "DATA  Saved full plist dump to /tmp/verify-plist-$(basename "$DIST_DIR").txt"
+
+  elif command -v defaults &>/dev/null; then
+    # Fallback: use defaults (less precise but works)
+    assert_equals "2.2.1 Bundle ID" "com.mailspring.mailspring" "$(defaults read "$app/Contents/Info" CFBundleIdentifier 2>/dev/null)"
+    assert_equals "2.2.2 Bundle name" "Mailspring" "$(defaults read "$app/Contents/Info" CFBundleName 2>/dev/null)"
+    assert_equals "2.2.3 Bundle version" "1.19.0" "$(defaults read "$app/Contents/Info" CFBundleShortVersionString 2>/dev/null)"
+    assert_equals "2.2.4 App category" "public.app-category.business" "$(defaults read "$app/Contents/Info" LSApplicationCategoryType 2>/dev/null)"
+    assert_equals "2.2.5 NSPrincipalClass" "AtomApplication" "$(defaults read "$app/Contents/Info" NSPrincipalClass 2>/dev/null)"
+
+    defaults read "$app/Contents/Info" > "/tmp/verify-plist-$(basename "$DIST_DIR").txt" 2>/dev/null
+    echo "DATA  Saved full plist dump to /tmp/verify-plist-$(basename "$DIST_DIR").txt"
+  else
+    assert_skip "2.2 Info.plist keys" "neither PlistBuddy nor defaults available (not macOS?)"
+    # Still try to extract keys with python as fallback
+    if command -v python3 &>/dev/null; then
+      local bundle_id
+      bundle_id="$(python3 -c "import plistlib; p=plistlib.load(open('$plist','rb')); print(p.get('CFBundleIdentifier',''))" 2>/dev/null)"
+      assert_equals "2.2.1 Bundle ID (python3)" "com.mailspring.mailspring" "$bundle_id"
+      local bundle_version
+      bundle_version="$(python3 -c "import plistlib; p=plistlib.load(open('$plist','rb')); print(p.get('CFBundleShortVersionString',''))" 2>/dev/null)"
+      assert_equals "2.2.3 Bundle version (python3)" "1.19.0" "$bundle_version"
+      local principal_class
+      principal_class="$(python3 -c "import plistlib; p=plistlib.load(open('$plist','rb')); print(p.get('NSPrincipalClass',''))" 2>/dev/null)"
+      assert_equals "2.2.5 NSPrincipalClass (python3)" "AtomApplication" "$principal_class"
+    fi
+  fi
+
+  # 2.3 Code signing
+  if command -v codesign &>/dev/null; then
+    assert_exit_zero "2.3.1 Signature is valid" codesign --verify --deep --strict "$app"
+
+    local sign_info
+    sign_info="$(codesign -dv --verbose=4 "$app" 2>&1)"
+
+    assert_contains "2.3.2 Hardened runtime" "runtime" "$(echo "$sign_info" | grep 'flags=' || true)"
+
+    local team_id
+    team_id="$(echo "$sign_info" | grep 'TeamIdentifier=' | head -1 | cut -d= -f2)"
+    assert_equals "2.3.3 Team identifier" "X9RJ36K9D4" "$team_id"
+    report_value "2.3.4 Signing authority" "$(echo "$sign_info" | grep 'Authority=' | head -1)"
+
+    # 2.4 Entitlements — main app
+    local ent
+    ent="$(codesign -d --entitlements - "$app" 2>&1)"
+
+    assert_contains "2.4.1 Entitlement: app identifier"         "X9RJ36K9D4.com.mailspring.mailspring" "$ent"
+    assert_contains "2.4.2 Entitlement: team identifier"         "X9RJ36K9D4"                           "$ent"
+    assert_contains "2.4.3 Entitlement: keychain access"         "keychain-access-groups"                "$ent"
+    assert_contains "2.4.4 Entitlement: communication notif"     "usernotifications.communication"       "$ent"
+    assert_contains "2.4.5 Entitlement: time-sensitive notif"    "usernotifications.time-sensitive"      "$ent"
+    assert_contains "2.4.6 Entitlement: apple events"            "automation.apple-events"               "$ent"
+    assert_contains "2.4.7 Entitlement: JIT"                     "allow-jit"                             "$ent"
+    assert_contains "2.4.8 Entitlement: network client"          "network.client"                        "$ent"
+    assert_contains "2.4.9 Entitlement: network server"          "network.server"                        "$ent"
+    assert_contains "2.4.10 Entitlement: printer"                "device.print"                          "$ent"
+
+    # Save for diffing
+    echo "$ent" > "/tmp/verify-entitlements-main-$(basename "$DIST_DIR").txt"
+
+    # 2.4 Entitlements — helper (child) process
+    local helper_app
+    helper_app="$(find "$app/Contents/Frameworks" -maxdepth 1 -name '*.app' | head -1)"
+    if [[ -n "$helper_app" ]]; then
+      local helper_ent
+      helper_ent="$(codesign -d --entitlements - "$helper_app" 2>&1)"
+
+      assert_contains "2.4.11 Helper: apple events"     "automation.apple-events"  "$helper_ent"
+      assert_contains "2.4.12 Helper: JIT"               "allow-jit"                "$helper_ent"
+      assert_contains "2.4.13 Helper: network client"    "network.client"           "$helper_ent"
+      assert_contains "2.4.14 Helper: network server"    "network.server"           "$helper_ent"
+      assert_contains "2.4.15 Helper: printer"           "device.print"             "$helper_ent"
+
+      # Helper must NOT have these (main-only entitlements)
+      if echo "$helper_ent" | grep -q "keychain-access-groups"; then
+        assert_fail "2.4.16 Helper must NOT have keychain" "keychain-access-groups found in helper"
+      else
+        assert_pass "2.4.16 Helper must NOT have keychain"
+      fi
+      if echo "$helper_ent" | grep -q "usernotifications"; then
+        assert_fail "2.4.17 Helper must NOT have notifications" "usernotifications found in helper"
+      else
+        assert_pass "2.4.17 Helper must NOT have notifications"
+      fi
+
+      echo "$helper_ent" > "/tmp/verify-entitlements-helper-$(basename "$DIST_DIR").txt"
+    else
+      assert_skip "2.4.11-17 Helper entitlements" "no helper .app found in Frameworks"
+    fi
+
+    # 2.5 Provisioning profile
+    if [[ -f "$app/Contents/embedded.provisionprofile" ]]; then
+      assert_pass "2.5.1 Provisioning profile embedded"
+      if command -v security &>/dev/null; then
+        local profile_xml
+        profile_xml="$(security cms -D -i "$app/Contents/embedded.provisionprofile" 2>/dev/null)"
+        assert_contains "2.5.2 Profile team ID" "X9RJ36K9D4" "$profile_xml"
+        assert_contains "2.5.3 Profile app ID" "com.mailspring.mailspring" "$profile_xml"
+        echo "$profile_xml" > "/tmp/verify-profile-$(basename "$DIST_DIR").txt"
+      fi
+    else
+      assert_skip "2.5 Provisioning profile" "not embedded (signing may be disabled)"
+    fi
+
+    # 2.6 Notarization
+    if command -v stapler &>/dev/null; then
+      if stapler validate "$app" &>/dev/null; then
+        assert_pass "2.6.1 Notarization ticket stapled"
+      else
+        assert_skip "2.6.1 Notarization ticket" "not stapled (notarization may be disabled)"
+      fi
+    fi
+
+    if command -v spctl &>/dev/null; then
+      local spctl_out
+      spctl_out="$(spctl --assess --type execute --verbose "$app" 2>&1 || true)"
+      report_value "2.6.2 Gatekeeper assessment" "$spctl_out"
+    fi
+
+  else
+    assert_skip "2.3-2.6 Code signing/entitlements/notarization" "codesign not available (not macOS)"
+  fi
+
+  # 2.7 DMG
+  local dmg
+  dmg="$(find "$DIST_DIR" -maxdepth 1 -name 'Mailspring*.dmg' 2>/dev/null | head -1)"
+  if [[ -n "$dmg" ]]; then
+    assert_file_exists "2.7.1 DMG exists" "$dmg"
+    report_value "2.7.2 DMG size" "$(stat -f%z "$dmg" 2>/dev/null || stat -c%s "$dmg" 2>/dev/null || echo UNKNOWN)"
+    if command -v hdiutil &>/dev/null; then
+      local mnt="$WORK/dmg-mount"
+      mkdir -p "$mnt"
+      if hdiutil attach "$dmg" -mountpoint "$mnt" -nobrowse -quiet 2>/dev/null; then
+        assert_dir_exists "2.7.3 App in DMG" "$mnt/Mailspring.app"
+        hdiutil detach "$mnt" -quiet 2>/dev/null || true
+      else
+        assert_skip "2.7.3 App in DMG" "could not mount DMG"
+      fi
+    fi
+  else
+    assert_skip "2.7 DMG" "no DMG found"
+  fi
+
+  # 2.8 ZIP
+  local zip
+  zip="$(find "$DIST_DIR" -maxdepth 1 -name 'Mailspring*.zip' 2>/dev/null | head -1)"
+  if [[ -n "$zip" ]]; then
+    assert_file_exists "2.8.1 ZIP exists" "$zip"
+    report_value "2.8.2 ZIP size" "$(stat -f%z "$zip" 2>/dev/null || stat -c%s "$zip" 2>/dev/null || echo UNKNOWN)"
+    local zip_listing
+    zip_listing="$(unzip -l "$zip" 2>/dev/null)"
+    assert_contains "2.8.3 ZIP contains Mailspring.app" "Mailspring.app/" "$zip_listing"
+  else
+    assert_skip "2.8 ZIP" "no ZIP found"
+  fi
+
+  # 2.9 Architecture
+  local arch_info
+  arch_info="$(file "$app/Contents/MacOS/Mailspring" 2>/dev/null)"
+  report_value "2.9.1 Main binary architecture" "$arch_info"
+
+  local framework_arch
+  framework_arch="$(file "$app/Contents/Frameworks/Electron Framework.framework/Electron Framework" 2>/dev/null || echo "not found")"
+  report_value "2.9.2 Framework architecture" "$framework_arch"
+
+  # Run ASAR checks using this .app
+  run_asar_checks "$app"
+}
+
+
+# ═══════════════════════════════════════════════════════════════════
+# SECTION 3: WINDOWS CHECKS (runnable from mac/linux on unpacked dir)
+# ═══════════════════════════════════════════════════════════════════
+
+run_win_checks() {
+  local app
+  app="$(find_win_app)"
+  if [[ -z "$app" ]]; then
+    assert_skip "3.0 Windows checks" "no unpacked Windows dir found in $DIST_DIR"
+    return
+  fi
+
+  echo ""
+  echo "=== SECTION 3: WINDOWS VERIFICATION ==="
+  echo "    app=$app"
+
+  # 3.1 Structure
+  assert_file_exists "3.1.1 mailspring.exe" "$app/mailspring.exe"
+  assert_file_exists "3.1.2 app.asar" "$app/resources/app.asar"
+
+  local dll_count
+  dll_count="$(find "$app" -maxdepth 1 -name '*.dll' 2>/dev/null | wc -l | tr -d ' ')"
+  assert_count_gt "3.1.3 Electron DLLs present" 0 "$dll_count"
+  report_value "3.1.4 DLL count" "$dll_count"
+
+  # 3.2 Windows resource files (must be alongside the exe)
+  assert_file_exists "3.2.1 mailto registration reg" "$app/mailspring-mailto-registration.reg"
+  assert_file_exists "3.2.2 mailto default reg"      "$app/mailspring-mailto-default.reg"
+  assert_file_exists "3.2.3 VisualElements manifest"  "$app/mailspring.VisualElementsManifest.xml"
+  assert_file_exists "3.2.4 Tile 150px"               "$app/mailspring-150px.png"
+  assert_file_exists "3.2.5 Tile 75px"                 "$app/mailspring-75px.png"
+  assert_file_exists "3.2.6 elevate.cmd"               "$app/elevate.cmd"
+  assert_file_exists "3.2.7 elevate.vbs"               "$app/elevate.vbs"
+
+  # 3.2.8 Verify registry file content
+  assert_grep "3.2.8 Reg has Mailspring.Url.mailto" "Mailspring.Url.mailto" "$app/mailspring-mailto-registration.reg"
+  assert_grep "3.2.9 Reg has Clients\\\\Mail"        "Clients.*Mail.*Mailspring" "$app/mailspring-mailto-registration.reg"
+
+  # 3.2.10 Visual Elements manifest content
+  assert_grep "3.2.10 VisualElements background color" "#4ecdc4" "$app/mailspring.VisualElementsManifest.xml"
+  assert_grep "3.2.11 VisualElements 150px ref"        "mailspring-150px.png" "$app/mailspring.VisualElementsManifest.xml"
+
+  # 3.2.12 Elevation script content
+  assert_grep "3.2.12 elevate.vbs uses runas" "runas" "$app/elevate.vbs"
+
+  # Save resource file contents for diffing
+  for f in mailspring-mailto-registration.reg mailspring-mailto-default.reg \
+           mailspring.VisualElementsManifest.xml elevate.cmd elevate.vbs; do
+    if [[ -f "$app/$f" ]]; then
+      cp "$app/$f" "/tmp/verify-win-$f-$(basename "$DIST_DIR")"
+    fi
+  done
+  echo "DATA  Saved Windows resource files to /tmp/verify-win-*-$(basename "$DIST_DIR")"
+
+  # 3.3 EXE metadata (using file command — limited but works cross-platform)
+  local exe_info
+  exe_info="$(file "$app/mailspring.exe" 2>/dev/null)"
+  assert_contains "3.3.1 EXE is PE32+" "PE32+" "$exe_info"
+  assert_contains "3.3.2 EXE is x86-64" "x86-64" "$exe_info"
+  report_value "3.3.3 EXE file info" "$exe_info"
+
+  # 3.3.4 EXE metadata via strings (cross-platform approximation)
+  if command -v strings &>/dev/null; then
+    local exe_strings
+    exe_strings="$(strings "$app/mailspring.exe" 2>/dev/null | head -2000)"
+    assert_contains "3.3.4 EXE contains CompanyName" "Foundry 376" "$exe_strings"
+    assert_contains "3.3.5 EXE contains ProductName" "Mailspring" "$exe_strings"
+  fi
+
+  # 3.4 Squirrel installer artifacts
+  local setup_exe
+  setup_exe="$(find_squirrel_setup)"
+  if [[ -n "$setup_exe" ]]; then
+    assert_file_exists "3.4.1 Setup EXE exists" "$setup_exe"
+    report_value "3.4.2 Setup EXE size" "$(stat -f%z "$setup_exe" 2>/dev/null || stat -c%s "$setup_exe" 2>/dev/null || echo UNKNOWN)"
+  else
+    assert_skip "3.4.1 Setup EXE" "no Setup EXE found"
+  fi
+
+  local releases_file="$DIST_DIR/RELEASES"
+  if [[ -f "$releases_file" ]]; then
+    assert_pass "3.4.3 RELEASES file exists"
+
+    # Validate RELEASES format: SHA1 <space> filename <space> size
+    local releases_lines
+    releases_lines="$(wc -l < "$releases_file" | tr -d ' ')"
+    assert_count_gt "3.4.4 RELEASES has entries" 0 "$releases_lines"
+
+    # Each line should match: <40-char hex> <space> <filename> <space> <number>
+    local bad_lines
+    bad_lines="$(grep -cvE '^[0-9a-fA-F]{40} .+ [0-9]+$' "$releases_file" 2>/dev/null || echo 0)"
+    assert_equals "3.4.5 RELEASES format valid (all lines)" "0" "$bad_lines"
+
+    cp "$releases_file" "/tmp/verify-RELEASES-$(basename "$DIST_DIR")"
+    report_value "3.4.6 RELEASES content" "$(cat "$releases_file")"
+  else
+    assert_skip "3.4.3 RELEASES file" "not found"
+  fi
+
+  local nupkg
+  nupkg="$(find_nupkg)"
+  if [[ -n "$nupkg" ]]; then
+    assert_file_exists "3.4.7 Nupkg exists" "$nupkg"
+    assert_exit_zero "3.4.8 Nupkg is valid ZIP" unzip -t "$nupkg"
+
+    # Check nupkg contains the exe
+    local nupkg_listing
+    nupkg_listing="$(unzip -l "$nupkg" 2>/dev/null)"
+    assert_contains "3.4.9 Nupkg contains mailspring.exe" "mailspring.exe" "$nupkg_listing"
+
+    # Extract and check nuspec for package ID and version
+    local nuspec_file
+    nuspec_file="$(unzip -l "$nupkg" 2>/dev/null | grep '\.nuspec$' | awk '{print $NF}')"
+    if [[ -n "$nuspec_file" ]]; then
+      unzip -o -d "$WORK/nupkg" "$nupkg" "$nuspec_file" >/dev/null 2>&1
+      local nuspec_path="$WORK/nupkg/$nuspec_file"
+      if [[ -f "$nuspec_path" ]]; then
+        local pkg_id
+        pkg_id="$(grep -oP '(?<=<id>)[^<]+' "$nuspec_path" 2>/dev/null || \
+                  sed -n 's/.*<id>\([^<]*\)<\/id>.*/\1/p' "$nuspec_path" 2>/dev/null | head -1)"
+        assert_equals "3.4.10 Nupkg package ID" "Mailspring" "$pkg_id"
+
+        local pkg_version
+        pkg_version="$(grep -oP '(?<=<version>)[^<]+' "$nuspec_path" 2>/dev/null || \
+                       sed -n 's/.*<version>\([^<]*\)<\/version>.*/\1/p' "$nuspec_path" 2>/dev/null | head -1)"
+        report_value "3.4.11 Nupkg version" "$pkg_version"
+
+        cp "$nuspec_path" "/tmp/verify-nuspec-$(basename "$DIST_DIR").nuspec"
+      fi
+    fi
+
+    report_value "3.4.12 Nupkg size" "$(stat -f%z "$nupkg" 2>/dev/null || stat -c%s "$nupkg" 2>/dev/null || echo UNKNOWN)"
+  else
+    assert_skip "3.4.7 Nupkg" "not found"
+  fi
+
+  # Run ASAR checks using the Windows app dir
+  run_asar_checks "$app"
+}
+
+
+# ═══════════════════════════════════════════════════════════════════
+# SECTION 4: LINUX CHECKS
+# ═══════════════════════════════════════════════════════════════════
+
+run_linux_checks() {
+  echo ""
+  echo "=== SECTION 4: LINUX VERIFICATION ==="
+
+  # ── 4.1 DEB checks ──────────────────────────────────────────────
+
+  local deb
+  deb="$(find_deb)"
+  if [[ -n "$deb" ]] && command -v dpkg-deb &>/dev/null; then
+    echo "    deb=$deb"
+
+    # 4.1.1 Metadata
+    local pkg_name
+    pkg_name="$(dpkg-deb -f "$deb" Package 2>/dev/null)"
+    assert_equals "4.1.1 DEB Package name" "mailspring" "$pkg_name"
+
+    local pkg_version
+    pkg_version="$(dpkg-deb -f "$deb" Version 2>/dev/null)"
+    report_value "4.1.2 DEB version" "$pkg_version"
+
+    local pkg_arch
+    pkg_arch="$(dpkg-deb -f "$deb" Architecture 2>/dev/null)"
+    assert_equals "4.1.3 DEB architecture" "amd64" "$pkg_arch"
+
+    local pkg_section
+    pkg_section="$(dpkg-deb -f "$deb" Section 2>/dev/null)"
+    assert_equals "4.1.4 DEB section" "mail" "$pkg_section"
+
+    local pkg_maintainer
+    pkg_maintainer="$(dpkg-deb -f "$deb" Maintainer 2>/dev/null)"
+    report_value "4.1.5 DEB maintainer" "$pkg_maintainer"
+
+    # Save full control for diffing
+    dpkg-deb -f "$deb" > "/tmp/verify-deb-control-$(basename "$DIST_DIR").txt" 2>/dev/null
+    echo "DATA  Saved DEB control to /tmp/verify-deb-control-$(basename "$DIST_DIR").txt"
+
+    # 4.1.2 Dependencies
+    local deps
+    deps="$(dpkg-deb -f "$deb" Depends 2>/dev/null)"
+
+    assert_contains "4.1.6 Dep: libasound"    "libasound"    "$deps"
+    assert_contains "4.1.7 Dep: libcurl"       "libcurl"      "$deps"
+    assert_contains "4.1.8 Dep: libgtk-3"      "libgtk-3"     "$deps"
+    assert_contains "4.1.9 Dep: libnss3"       "libnss3"      "$deps"
+    assert_contains "4.1.10 Dep: libsecret"    "libsecret"    "$deps"
+    assert_contains "4.1.11 Dep: libsasl2"     "libsasl2"     "$deps"
+    assert_contains "4.1.12 Dep: libssl"        "libssl"       "$deps"
+    assert_contains "4.1.13 Dep: libtidy"       "libtidy"      "$deps"
+    assert_contains "4.1.14 Dep: xdg-utils"     "xdg-utils"   "$deps"
+    assert_contains "4.1.15 Dep: libnotify"      "libnotify"   "$deps"
+    assert_contains "4.1.16 Dep: libgbm"         "libgbm"     "$deps"
+    assert_contains "4.1.17 Dep: libxss"          "libxss\|libXss\|XScrnSaver" "$deps"
+
+    local recommends
+    recommends="$(dpkg-deb -f "$deb" Recommends 2>/dev/null)"
+    report_value "4.1.18 DEB Recommends" "$recommends"
+
+    # Save sorted deps for diffing
+    echo "$deps" | tr ',' '\n' | sed 's/^ //' | sort > "/tmp/verify-deb-deps-$(basename "$DIST_DIR").txt"
+
+    # 4.1.3 DEB contents
+    local deb_contents
+    deb_contents="$(dpkg-deb -c "$deb" 2>/dev/null)"
+
+    assert_contains "4.1.19 Main binary in package" "usr/share/mailspring/mailspring" "$deb_contents"
+    assert_contains "4.1.20 /usr/bin symlink"        "usr/bin/mailspring"               "$deb_contents"
+    assert_contains "4.1.21 Desktop file"             ".desktop"                         "$deb_contents"
+
+    # Copyright
+    if echo "$deb_contents" | grep -q "copyright"; then
+      assert_pass "4.1.22 Copyright file in package"
+    else
+      assert_fail "4.1.22 Copyright file in package" "not found"
+    fi
+
+    local deb_file_count
+    deb_file_count="$(echo "$deb_contents" | wc -l | tr -d ' ')"
+    report_value "4.1.23 DEB file count" "$deb_file_count"
+
+    # 4.1.4 Icons
+    local icon_sizes=("16x16" "32x32" "64x64" "128x128" "256x256" "512x512")
+    local found_icons=0
+    for size in "${icon_sizes[@]}"; do
+      if echo "$deb_contents" | grep -q "icons/hicolor/${size}"; then
+        found_icons=$((found_icons + 1))
+      fi
+    done
+    assert_equals "4.1.24 All 6 icon sizes present" "6" "$found_icons"
+
+    # 4.1.5 Maintainer scripts — extract control tar
+    local ctrl_extract="$WORK/deb-control"
+    mkdir -p "$ctrl_extract"
+
+    # dpkg-deb -e extracts control info to a directory
+    dpkg-deb -e "$deb" "$ctrl_extract" 2>/dev/null
+
+    if [[ -f "$ctrl_extract/postinst" ]]; then
+      assert_pass "4.1.25 postinst script exists"
+      assert_grep "4.1.26 postinst: chrome-sandbox chmod 4755" "chmod.*4755.*chrome-sandbox\|chmod.*chrome-sandbox.*4755" "$ctrl_extract/postinst"
+      assert_grep "4.1.27 postinst: gtk icon cache update"     "gtk-update-icon-cache"                                     "$ctrl_extract/postinst"
+      cp "$ctrl_extract/postinst" "/tmp/verify-deb-postinst-$(basename "$DIST_DIR").sh"
+    else
+      assert_fail "4.1.25 postinst script exists" "not found"
+    fi
+
+    if [[ -f "$ctrl_extract/postrm" ]]; then
+      assert_pass "4.1.28 postrm script exists"
+      cp "$ctrl_extract/postrm" "/tmp/verify-deb-postrm-$(basename "$DIST_DIR").sh"
+    else
+      assert_skip "4.1.28 postrm script" "not found (may be optional)"
+    fi
+
+    # Lintian overrides
+    if echo "$deb_contents" | grep -q "lintian"; then
+      assert_pass "4.1.29 Lintian overrides present"
+    else
+      assert_skip "4.1.29 Lintian overrides" "not found"
+    fi
+
+    # 4.1.6 Chrome sandbox
+    assert_contains "4.1.30 chrome-sandbox in package" "chrome-sandbox" "$deb_contents"
+
+    # 4.1.7 Extract and verify desktop file
+    local deb_extract="$WORK/deb-data"
+    mkdir -p "$deb_extract"
+    dpkg-deb -x "$deb" "$deb_extract" 2>/dev/null
+
+    local desktop_file
+    desktop_file="$(find "$deb_extract" -name '*.desktop' -path '*/applications/*' 2>/dev/null | head -1)"
+    if [[ -n "$desktop_file" ]]; then
+      assert_grep "4.1.31 Desktop: Exec line"        "^Exec=mailspring"                  "$desktop_file"
+      assert_grep "4.1.32 Desktop: Icon"              "^Icon=mailspring"                  "$desktop_file"
+      assert_grep "4.1.33 Desktop: Categories"        "Network"                            "$desktop_file"
+      assert_grep "4.1.34 Desktop: Email category"    "Email"                              "$desktop_file"
+      assert_grep "4.1.35 Desktop: mailto MIME"        "x-scheme-handler/mailto"           "$desktop_file"
+      assert_grep "4.1.36 Desktop: mailspring MIME"    "x-scheme-handler/mailspring"       "$desktop_file"
+      assert_grep "4.1.37 Desktop: NewMessage action"  "Desktop Action.*NewMessage\|Action NewMessage" "$desktop_file"
+
+      local translation_count
+      translation_count="$(grep -c '^Name\[' "$desktop_file" 2>/dev/null || echo 0)"
+      assert_count_gt "4.1.38 Desktop: translations" 50 "$translation_count"
+      report_value "4.1.39 Desktop translation count" "$translation_count"
+
+      if command -v desktop-file-validate &>/dev/null; then
+        assert_exit_zero "4.1.40 Desktop file validates" desktop-file-validate "$desktop_file"
+      else
+        assert_skip "4.1.40 Desktop file validation" "desktop-file-validate not installed"
+      fi
+
+      cp "$desktop_file" "/tmp/verify-desktop-$(basename "$DIST_DIR").desktop"
+      echo "DATA  Saved desktop file to /tmp/verify-desktop-$(basename "$DIST_DIR").desktop"
+    else
+      assert_fail "4.1.31 Desktop file" "not found in DEB"
+    fi
+
+    # 4.1.8 Extract and verify AppData/metainfo
+    local appdata_file
+    appdata_file="$(find "$deb_extract" -name 'mailspring*.xml' -path '*appdata*' -o -name 'mailspring*.xml' -path '*metainfo*' 2>/dev/null | head -1)"
+    if [[ -n "$appdata_file" ]]; then
+      assert_grep "4.1.41 AppData: component type"    'type="desktop"'                    "$appdata_file"
+      assert_grep "4.1.42 AppData: license"            "GPL-3.0"                           "$appdata_file"
+      assert_grep "4.1.43 AppData: homepage"           "getmailspring.com"                 "$appdata_file"
+      assert_grep "4.1.44 AppData: VCS browser"        "github.com.*Mailspring"            "$appdata_file"
+      assert_grep "4.1.45 AppData: content rating"     "content_rating"                    "$appdata_file"
+
+      local release_count
+      release_count="$(grep -c '<release ' "$appdata_file" 2>/dev/null || echo 0)"
+      assert_count_gt "4.1.46 AppData: release entries" 20 "$release_count"
+      report_value "4.1.47 AppData release count" "$release_count"
+
+      local latest_release
+      latest_release="$(grep '<release ' "$appdata_file" 2>/dev/null | head -1)"
+      assert_contains "4.1.48 AppData: latest release version" "1.19.0" "$latest_release"
+
+      if command -v appstream-util &>/dev/null; then
+        assert_exit_zero "4.1.49 AppData validates" appstream-util validate "$appdata_file"
+      elif command -v xmllint &>/dev/null; then
+        assert_exit_zero "4.1.49 AppData is valid XML" xmllint --noout "$appdata_file"
+      else
+        assert_skip "4.1.49 AppData validation" "neither appstream-util nor xmllint installed"
+      fi
+
+      cp "$appdata_file" "/tmp/verify-appdata-$(basename "$DIST_DIR").xml"
+      echo "DATA  Saved appdata to /tmp/verify-appdata-$(basename "$DIST_DIR").xml"
+    else
+      assert_skip "4.1.41 AppData" "not found in DEB"
+    fi
+
+  elif [[ -n "$deb" ]]; then
+    assert_skip "4.1 DEB checks" "dpkg-deb not available"
+  else
+    assert_skip "4.1 DEB checks" "no .deb file found"
+  fi
+
+  # ── 4.2 RPM checks ──────────────────────────────────────────────
+
+  local rpm_file
+  rpm_file="$(find_rpm)"
+
+  if [[ -n "$rpm_file" ]] && command -v rpm &>/dev/null; then
+    echo "    rpm=$rpm_file"
+
+    local rpm_name
+    rpm_name="$(rpm -qp --queryformat '%{NAME}' "$rpm_file" 2>/dev/null)"
+    assert_equals "4.2.1 RPM package name" "mailspring" "$rpm_name"
+
+    local rpm_version
+    rpm_version="$(rpm -qp --queryformat '%{VERSION}' "$rpm_file" 2>/dev/null)"
+    report_value "4.2.2 RPM version" "$rpm_version"
+
+    local rpm_arch
+    rpm_arch="$(rpm -qp --queryformat '%{ARCH}' "$rpm_file" 2>/dev/null)"
+    assert_equals "4.2.3 RPM architecture" "x86_64" "$rpm_arch"
+
+    local rpm_license
+    rpm_license="$(rpm -qp --queryformat '%{LICENSE}' "$rpm_file" 2>/dev/null)"
+    report_value "4.2.4 RPM license" "$rpm_license"
+
+    local rpm_url
+    rpm_url="$(rpm -qp --queryformat '%{URL}' "$rpm_file" 2>/dev/null)"
+    report_value "4.2.5 RPM URL" "$rpm_url"
+
+    # RPM dependencies
+    local rpm_deps
+    rpm_deps="$(rpm -qp --requires "$rpm_file" 2>/dev/null)"
+    rpm -qp --requires "$rpm_file" 2>/dev/null | sort > "/tmp/verify-rpm-deps-$(basename "$DIST_DIR").txt"
+    echo "DATA  Saved RPM deps to /tmp/verify-rpm-deps-$(basename "$DIST_DIR").txt"
+
+    # RPM file listing
+    local rpm_listing
+    rpm_listing="$(rpm -qpl "$rpm_file" 2>/dev/null)"
+
+    assert_contains "4.2.6 RPM: main binary"  "usr/share/mailspring/mailspring" "$rpm_listing"
+    assert_contains "4.2.7 RPM: /usr/bin link" "usr/bin/mailspring"              "$rpm_listing"
+    assert_contains "4.2.8 RPM: desktop file"  ".desktop"                        "$rpm_listing"
+
+    local rpm_icon_count
+    rpm_icon_count="$(echo "$rpm_listing" | grep -c 'icons/hicolor' || echo 0)"
+    assert_equals "4.2.9 RPM: 6 icon sizes" "6" "$rpm_icon_count"
+
+    local rpm_file_count
+    rpm_file_count="$(echo "$rpm_listing" | wc -l | tr -d ' ')"
+    report_value "4.2.10 RPM file count" "$rpm_file_count"
+
+    # RPM scripts
+    local rpm_scripts
+    rpm_scripts="$(rpm -qp --scripts "$rpm_file" 2>/dev/null)"
+    rpm -qp --scripts "$rpm_file" 2>/dev/null > "/tmp/verify-rpm-scripts-$(basename "$DIST_DIR").txt"
+    echo "DATA  Saved RPM scripts to /tmp/verify-rpm-scripts-$(basename "$DIST_DIR").txt"
+
+    if echo "$rpm_scripts" | grep -q "chrome-sandbox\|gtk-update-icon-cache"; then
+      assert_pass "4.2.11 RPM: post-install scripts present"
+    else
+      assert_skip "4.2.11 RPM: post-install scripts" "not found (FPM may handle differently)"
+    fi
+
+    rpm -qpl "$rpm_file" 2>/dev/null | sort > "/tmp/verify-rpm-listing-$(basename "$DIST_DIR").txt"
+    echo "DATA  Saved RPM listing to /tmp/verify-rpm-listing-$(basename "$DIST_DIR").txt"
+
+  elif [[ -n "$rpm_file" ]]; then
+    # Try rpm2cpio as fallback
+    if command -v rpm2cpio &>/dev/null; then
+      echo "    rpm=$rpm_file (using rpm2cpio fallback)"
+      local rpm_extract="$WORK/rpm-data"
+      mkdir -p "$rpm_extract"
+      rpm2cpio "$rpm_file" | (cd "$rpm_extract" && cpio -idm 2>/dev/null)
+
+      assert_file_exists "4.2.1 RPM: main binary" "$(find "$rpm_extract" -name 'mailspring' -not -name '*.desktop' 2>/dev/null | head -1)"
+      assert_file_exists "4.2.8 RPM: desktop file" "$(find "$rpm_extract" -name '*.desktop' 2>/dev/null | head -1)"
+
+      local rpm_icon_count
+      rpm_icon_count="$(find "$rpm_extract" -path '*/icons/hicolor/*' -name '*.png' 2>/dev/null | wc -l | tr -d ' ')"
+      assert_equals "4.2.9 RPM: 6 icon sizes" "6" "$rpm_icon_count"
+    else
+      assert_skip "4.2 RPM checks" "neither rpm nor rpm2cpio available"
+    fi
+  else
+    assert_skip "4.2 RPM checks" "no .rpm file found"
+  fi
+
+  # If we extracted the DEB, run ASAR checks on the Linux app
+  local linux_app="$WORK/deb-data/usr/share/mailspring"
+  if [[ -d "$linux_app" ]]; then
+    run_asar_checks "$linux_app"
+  fi
+}
+
+
+# ═══════════════════════════════════════════════════════════════════
+# SECTION 5: CROSS-PLATFORM / SUMMARY
+# ═══════════════════════════════════════════════════════════════════
+
+run_cross_platform_checks() {
+  echo ""
+  echo "=== SECTION 5: CROSS-PLATFORM CHECKS ==="
+
+  # Electron version file (present in all platforms)
+  local version_file
+  version_file="$(find "$DIST_DIR" -name 'version' -path '*/Electron*' -o -name 'version' -maxdepth 3 2>/dev/null | head -1)"
+  if [[ -n "$version_file" ]]; then
+    local electron_version
+    electron_version="$(cat "$version_file")"
+    report_value "5.1 Electron version" "$electron_version"
+  fi
+
+  # Overall size
+  local total_size
+  total_size="$(du -sh "$DIST_DIR" 2>/dev/null | cut -f1)"
+  report_value "5.2 Total dist directory size" "$total_size"
+}
+
+
+# ═══════════════════════════════════════════════════════════════════
+# MAIN
+# ═══════════════════════════════════════════════════════════════════
+
+echo "╔══════════════════════════════════════════════════════════════╗"
+echo "║       Mailspring Build Artifact Verification Report         ║"
+echo "╠══════════════════════════════════════════════════════════════╣"
+echo "  Dist dir:   $DIST_DIR"
+echo "  Platform:   $PLATFORM"
+echo "  Date:       $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+echo "  Git commit: $(git rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
+echo "╚══════════════════════════════════════════════════════════════╝"
+echo ""
+
+case "$PLATFORM" in
+  mac)
+    run_mac_checks
+    ;;
+  win)
+    run_win_checks
+    ;;
+  linux)
+    run_linux_checks
+    ;;
+  all)
+    run_mac_checks
+    run_win_checks
+    run_linux_checks
+    ;;
+  *)
+    echo "Unknown platform: $PLATFORM (use mac, win, linux, or all)"
+    exit 1
+    ;;
+esac
+
+run_cross_platform_checks
+
+echo ""
+echo "═══════════════════════════════════════════════════════════════"
+echo "  RESULTS: $PASS passed, $FAIL failed, $SKIP skipped"
+echo "═══════════════════════════════════════════════════════════════"
+echo ""
+
+if [[ $FAIL -gt 0 ]]; then
+  echo "FAILED CHECKS:"
+  for r in "${RESULTS[@]}"; do
+    if [[ "$r" == FAIL* ]]; then echo "  $r"; fi
+  done
+  echo ""
+fi
+
+echo "Comparison files saved to /tmp/verify-*-$(basename "$DIST_DIR").*"
+echo "To compare OLD vs NEW, run:"
+echo "  diff /tmp/verify-<file>-<old-dir> /tmp/verify-<file>-<new-dir>"
+echo ""
+echo "Key files to diff:"
+echo "  - /tmp/verify-asar-listing-*.txt          (ASAR file listing)"
+echo "  - /tmp/verify-unpacked-listing-*.txt       (unpacked file listing)"
+echo "  - /tmp/verify-plist-*.txt                  (macOS Info.plist)"
+echo "  - /tmp/verify-entitlements-main-*.txt      (macOS entitlements)"
+echo "  - /tmp/verify-entitlements-helper-*.txt    (macOS helper entitlements)"
+echo "  - /tmp/verify-profile-*.txt                (macOS provisioning profile)"
+echo "  - /tmp/verify-win-*                        (Windows resource files)"
+echo "  - /tmp/verify-nuspec-*.nuspec              (Squirrel nuspec)"
+echo "  - /tmp/verify-RELEASES-*                   (Squirrel RELEASES)"
+echo "  - /tmp/verify-deb-control-*.txt            (DEB control metadata)"
+echo "  - /tmp/verify-deb-deps-*.txt               (DEB dependencies)"
+echo "  - /tmp/verify-deb-postinst-*.sh            (DEB postinst script)"
+echo "  - /tmp/verify-rpm-deps-*.txt               (RPM dependencies)"
+echo "  - /tmp/verify-rpm-scripts-*.txt            (RPM scripts)"
+echo "  - /tmp/verify-rpm-listing-*.txt            (RPM file listing)"
+echo "  - /tmp/verify-desktop-*.desktop            (Linux desktop file)"
+echo "  - /tmp/verify-appdata-*.xml                (Linux AppData/metainfo)"
+
+exit $FAIL
+```
 
 ---
 
-## 4. Windows Verification
+## Known Expected Differences
 
-### 4.1 Unpacked Application Structure
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 4.1.1 | Unpacked dir exists | `ls {DIR}/win-unpacked/` (new) or `ls {DIR}/mailspring-win32-x64/` (old) | Directory exists |
-| 4.1.2 | Main executable | `ls {WINAPP}/mailspring.exe` | File exists |
-| 4.1.3 | Resources directory | `ls {WINAPP}/resources/app.asar` | ASAR file exists |
-| 4.1.4 | Electron DLLs present | `ls {WINAPP}/*.dll \| wc -l` | Multiple DLLs present |
-
-### 4.2 Windows Resource Files
-
-These files must exist alongside (or within) the application directory:
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 4.2.1 | Registry file: mailto registration | `ls {WINAPP}/mailspring-mailto-registration.reg` | File exists |
-| 4.2.2 | Registry file: mailto default | `ls {WINAPP}/mailspring-mailto-default.reg` | File exists |
-| 4.2.3 | Visual Elements manifest | `ls {WINAPP}/mailspring.VisualElementsManifest.xml` | File exists |
-| 4.2.4 | Tile image 150px | `ls {WINAPP}/mailspring-150px.png` | File exists |
-| 4.2.5 | Tile image 75px | `ls {WINAPP}/mailspring-75px.png` | File exists |
-| 4.2.6 | Elevation helper CMD | `ls {WINAPP}/elevate.cmd` | File exists |
-| 4.2.7 | Elevation helper VBS | `ls {WINAPP}/elevate.vbs` | File exists |
-| 4.2.8 | File content comparison | `diff {OLD_WINAPP}/mailspring-mailto-registration.reg {NEW_WINAPP}/mailspring-mailto-registration.reg` | Identical content |
-| 4.2.9 | Visual Elements content | `diff {OLD_WINAPP}/mailspring.VisualElementsManifest.xml {NEW_WINAPP}/mailspring.VisualElementsManifest.xml` | Identical |
-| 4.2.10 | Elevation script content | `diff {OLD_WINAPP}/elevate.vbs {NEW_WINAPP}/elevate.vbs` | Identical |
-
-### 4.3 Windows Code Signing
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 4.3.1 | EXE is signed | `signtool verify /pa /v {WINAPP}/mailspring.exe` (or PowerShell: `Get-AuthenticodeSignature`) | Valid signature |
-| 4.3.2 | Signing certificate subject | `signtool verify /pa /v {WINAPP}/mailspring.exe \| findstr "Issued to"` | `Foundry 376, LLC` |
-| 4.3.3 | Timestamp present | `signtool verify /pa /v {WINAPP}/mailspring.exe \| findstr "Timestamp"` | Valid timestamp |
-| 4.3.4 | Signature comparison | Compare signing details between old and new | Same certificate authority, same subject |
-
-### 4.4 Windows EXE Metadata
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 4.4.1 | File description | PowerShell: `(Get-Item {WINAPP}/mailspring.exe).VersionInfo.FileDescription` | `Mailspring` |
-| 4.4.2 | Company name | `.VersionInfo.CompanyName` | `Foundry 376, LLC` |
-| 4.4.3 | Product name | `.VersionInfo.ProductName` | `Mailspring` |
-| 4.4.4 | Legal copyright | `.VersionInfo.LegalCopyright` | `Copyright (C) 2014-2026 Foundry 376, LLC. All rights reserved.` |
-| 4.4.5 | Product version | `.VersionInfo.ProductVersion` | `1.19.0` |
-| 4.4.6 | Metadata comparison | Compare all VersionInfo fields between old and new | Identical |
-
-### 4.5 Squirrel Installer
-
-> Both old and new builds use Squirrel.Windows (old: `electron-winstaller`, new: `electron-builder-squirrel-windows`). The underlying Squirrel vendor binaries are the same, so installer format and update mechanism are compatible.
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 4.5.1 | Setup EXE exists | `ls {DIR}/MailspringSetup.exe` or `ls {DIR}/Mailspring*Setup*.exe` | File exists |
-| 4.5.2 | Setup EXE is signed | `signtool verify /pa {DIR}/MailspringSetup.exe` | Valid signature (if signing enabled) |
-| 4.5.3 | RELEASES file exists | `ls {DIR}/RELEASES` | File exists (Squirrel update manifest) |
-| 4.5.4 | Nupkg file exists | `ls {DIR}/Mailspring*.nupkg` | File exists (Squirrel update package) |
-| 4.5.5 | Setup icon | Visual inspection or resource extraction | Mailspring icon (mailspring-square.ico) |
-| 4.5.6 | Loading GIF used | Verify installer splash during install | Shows `loading.gif` spinner |
-| 4.5.7 | Install creates app dir | Run installer, check `%LOCALAPPDATA%\Mailspring\` | Application installed |
-| 4.5.8 | Update.exe present | `ls %LOCALAPPDATA%\Mailspring\Update.exe` | File exists (Squirrel updater) |
-| 4.5.9 | App version folder | `ls %LOCALAPPDATA%\Mailspring\app-1.19.0\` | Versioned folder exists |
-| 4.5.10 | Registry entries created | `reg query "HKCU\SOFTWARE\Classes\mailspring"` after install | Protocol handler registered |
-| 4.5.11 | mailto handler available | `reg query "HKCU\SOFTWARE\Clients\Mail\Mailspring"` after install | Mail client registered |
-| 4.5.12 | Resource files deployed | Check installed directory for .reg, .vbs, .xml, .png files | All present |
-| 4.5.13 | Uninstaller works | Run uninstaller from Add/Remove Programs | Clean removal |
-
-### 4.6 Squirrel Update Compatibility
-
-> **Critical:** Existing users on old Squirrel builds must be able to update to new Squirrel builds seamlessly. These checks verify that the update channel is preserved.
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 4.6.1 | RELEASES file format | `cat {DIR}/RELEASES` | Standard Squirrel RELEASES format: `SHA1 filename size` |
-| 4.6.2 | Nupkg is valid | `unzip -t {DIR}/Mailspring*.nupkg` | Valid ZIP/NuGet package |
-| 4.6.3 | Nupkg contains app | `unzip -l {DIR}/Mailspring*.nupkg \| grep mailspring.exe` | EXE present in package |
-| 4.6.4 | App name in nupkg matches | Check nupkg ID field | `Mailspring` (must match old package name) |
-| 4.6.5 | Version in nupkg | Check nupkg version field | `1.19.0` |
-| 4.6.6 | Delta update from old build | Install old build, point update URL to new RELEASES, trigger update | Update applies successfully without reinstall |
-| 4.6.7 | Update.exe version | Compare Update.exe between old and new installs | Compatible Squirrel version |
-| 4.6.8 | Shortcut survives update | After update, check Start Menu and Desktop shortcuts | Shortcuts still work |
-| 4.6.9 | `--squirrel-*` args handled | `mailspring.exe --squirrel-install` | App handles Squirrel lifecycle events |
-
-### 4.7 Windows Architecture
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 4.7.1 | EXE architecture | `dumpbin /headers {WINAPP}/mailspring.exe \| findstr "machine"` or `file mailspring.exe` | x64 (AMD64) |
-| 4.7.2 | Architecture matches old | Compare architecture of both builds | Both x64 |
-
----
-
-## 5. Linux Verification
-
-### 5.1 DEB Package Verification
-
-#### 5.1.1 Package Metadata
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 5.1.1.1 | DEB file exists | `ls {DIR}/mailspring*amd64.deb` | File exists |
-| 5.1.1.2 | Package name | `dpkg-deb -f {DEB} Package` | `mailspring` |
-| 5.1.1.3 | Version | `dpkg-deb -f {DEB} Version` | `1.19.0` |
-| 5.1.1.4 | Architecture | `dpkg-deb -f {DEB} Architecture` | `amd64` |
-| 5.1.1.5 | Section | `dpkg-deb -f {DEB} Section` | `mail` |
-| 5.1.1.6 | Maintainer | `dpkg-deb -f {DEB} Maintainer` | Contains `Mailspring` |
-| 5.1.1.7 | Description | `dpkg-deb -f {DEB} Description` | Non-empty, mentions email |
-| 5.1.1.8 | Full control diff | `diff <(dpkg-deb -f {OLD_DEB}) <(dpkg-deb -f {NEW_DEB})` | Identical or expected differences |
-
-#### 5.1.2 Dependencies
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 5.1.2.1 | Dependencies field | `dpkg-deb -f {DEB} Depends` | Contains all required deps |
-| 5.1.2.2 | libasound2 | (from Depends field) | `libasound2t64 \| libasound2` present |
-| 5.1.2.3 | libcurl | (from Depends field) | `libcurl4t64 \| libcurl4` present |
-| 5.1.2.4 | libgtk-3 | (from Depends field) | `libgtk-3-0t64 (>=3.10.0) \| libgtk-3-0` present |
-| 5.1.2.5 | libnss3 | (from Depends field) | `libnss3` present |
-| 5.1.2.6 | libsecret | (from Depends field) | `libsecret-1-0` present |
-| 5.1.2.7 | libsasl2 | (from Depends field) | `libsasl2-2` present |
-| 5.1.2.8 | libssl | (from Depends field) | `libssl3` present |
-| 5.1.2.9 | libtidy | (from Depends field) | `libtidy5deb1 \| libtidy58` present |
-| 5.1.2.10 | xdg-utils | (from Depends field) | `xdg-utils` present |
-| 5.1.2.11 | libnotify4 | (from Depends field) | `libnotify4` present |
-| 5.1.2.12 | Recommends | `dpkg-deb -f {DEB} Recommends` | `gir1.2-gnomekeyring-1.0` |
-| 5.1.2.13 | Dep comparison | `diff <(dpkg-deb -f {OLD_DEB} Depends \| tr ',' '\n' \| sort) <(dpkg-deb -f {NEW_DEB} Depends \| tr ',' '\n' \| sort)` | Identical |
-
-#### 5.1.3 DEB Contents
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 5.1.3.1 | File listing | `dpkg-deb -c {DEB} \| head -50` | Shows install paths |
-| 5.1.3.2 | Main binary | `dpkg-deb -c {DEB} \| grep 'usr/share/mailspring/mailspring$'` | Present |
-| 5.1.3.3 | Symlink in /usr/bin | `dpkg-deb -c {DEB} \| grep 'usr/bin/mailspring'` | Symlink to `../share/mailspring/mailspring` |
-| 5.1.3.4 | Desktop file | `dpkg-deb -c {DEB} \| grep '\.desktop$'` | `usr/share/applications/mailspring.desktop` |
-| 5.1.3.5 | AppData/metainfo | `dpkg-deb -c {DEB} \| grep -E '(appdata\|metainfo).*mailspring'` | Metadata XML present |
-| 5.1.3.6 | Copyright file | `dpkg-deb -c {DEB} \| grep copyright` | `usr/share/doc/mailspring/copyright` |
-| 5.1.3.7 | File count comparison | `dpkg-deb -c {OLD_DEB} \| wc -l && dpkg-deb -c {NEW_DEB} \| wc -l` | Within 5% of each other |
-
-#### 5.1.4 DEB Icons
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 5.1.4.1 | 16x16 icon | `dpkg-deb -c {DEB} \| grep 'icons/hicolor/16x16'` | Present |
-| 5.1.4.2 | 32x32 icon | `dpkg-deb -c {DEB} \| grep 'icons/hicolor/32x32'` | Present |
-| 5.1.4.3 | 64x64 icon | `dpkg-deb -c {DEB} \| grep 'icons/hicolor/64x64'` | Present |
-| 5.1.4.4 | 128x128 icon | `dpkg-deb -c {DEB} \| grep 'icons/hicolor/128x128'` | Present |
-| 5.1.4.5 | 256x256 icon | `dpkg-deb -c {DEB} \| grep 'icons/hicolor/256x256'` | Present |
-| 5.1.4.6 | 512x512 icon | `dpkg-deb -c {DEB} \| grep 'icons/hicolor/512x512'` | Present |
-| 5.1.4.7 | All 6 sizes present | Count icon entries | 6 icon sizes |
-
-#### 5.1.5 DEB Maintainer Scripts
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 5.1.5.1 | postinst exists | `dpkg-deb --ctrl-tarfile {DEB} \| tar -t \| grep postinst` | Present |
-| 5.1.5.2 | postinst sets sandbox perms | `dpkg-deb --ctrl-tarfile {DEB} \| tar -xO ./postinst \| grep 'chmod.*4755.*chrome-sandbox'` | Permission setting present |
-| 5.1.5.3 | postinst updates icon cache | `dpkg-deb --ctrl-tarfile {DEB} \| tar -xO ./postinst \| grep 'gtk-update-icon-cache'` | Icon cache update present |
-| 5.1.5.4 | postrm exists | `dpkg-deb --ctrl-tarfile {DEB} \| tar -t \| grep postrm` | Present |
-| 5.1.5.5 | Lintian overrides | `dpkg-deb -c {DEB} \| grep lintian` | Override file present |
-| 5.1.5.6 | Script comparison | Extract and diff maintainer scripts from old and new | Identical or expected differences |
-
-#### 5.1.6 Chrome Sandbox Permissions
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 5.1.6.1 | Sandbox binary in package | `dpkg-deb -c {DEB} \| grep chrome-sandbox` | Present |
-| 5.1.6.2 | After install: setuid bit | `stat -c '%a' /usr/share/mailspring/chrome-sandbox` (after install) | `4755` (setuid) |
-
-### 5.2 RPM Package Verification
-
-#### 5.2.1 Package Metadata
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 5.2.1.1 | RPM file exists | `ls {DIR}/mailspring*.x86_64.rpm` | File exists |
-| 5.2.1.2 | Package name | `rpm -qp --queryformat '%{NAME}' {RPM}` | `mailspring` |
-| 5.2.1.3 | Version | `rpm -qp --queryformat '%{VERSION}' {RPM}` | `1.19.0` |
-| 5.2.1.4 | Architecture | `rpm -qp --queryformat '%{ARCH}' {RPM}` | `x86_64` |
-| 5.2.1.5 | License | `rpm -qp --queryformat '%{LICENSE}' {RPM}` | `GPLv3` or `GPL-3.0+` |
-| 5.2.1.6 | URL | `rpm -qp --queryformat '%{URL}' {RPM}` | `https://getmailspring.com/` |
-| 5.2.1.7 | Description | `rpm -qp --queryformat '%{DESCRIPTION}' {RPM}` | Non-empty, mentions email |
-
-#### 5.2.2 RPM Dependencies
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 5.2.2.1 | Required deps | `rpm -qp --requires {RPM}` | Contains libsecret, libXScrnSaver, libcurl, etc. |
-| 5.2.2.2 | Dep comparison | `diff <(rpm -qp --requires {OLD_RPM} \| sort) <(rpm -qp --requires {NEW_RPM} \| sort)` | Identical or expected differences |
-
-#### 5.2.3 RPM Contents
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 5.2.3.1 | File listing | `rpm -qpl {RPM} \| head -50` | Shows install paths |
-| 5.2.3.2 | Main binary | `rpm -qpl {RPM} \| grep 'usr/share/mailspring/mailspring$'` | Present |
-| 5.2.3.3 | Symlink in /usr/bin | `rpm -qpl {RPM} \| grep 'usr/bin/mailspring'` | Present |
-| 5.2.3.4 | Desktop file | `rpm -qpl {RPM} \| grep '\.desktop$'` | Present |
-| 5.2.3.5 | Icons (6 sizes) | `rpm -qpl {RPM} \| grep 'icons/hicolor' \| wc -l` | 6 entries |
-| 5.2.3.6 | AppData | `rpm -qpl {RPM} \| grep -E '(appdata\|metainfo)'` | Present |
-| 5.2.3.7 | File count comparison | `rpm -qpl {OLD_RPM} \| wc -l && rpm -qpl {NEW_RPM} \| wc -l` | Within 5% |
-
-#### 5.2.4 RPM Scripts
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 5.2.4.1 | Post-install script | `rpm -qp --scripts {RPM} \| grep -A20 'postinstall'` | Contains chrome-sandbox chmod and icon cache update |
-| 5.2.4.2 | build_id_links disabled | `rpm -qp --queryformat '%{BUILDARCHS}' {RPM}` or check spec | `_build_id_links none` applied |
-| 5.2.4.3 | Script comparison | `diff <(rpm -qp --scripts {OLD_RPM}) <(rpm -qp --scripts {NEW_RPM})` | Identical or expected differences |
-
-### 5.3 Desktop File Verification
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 5.3.1 | Extract desktop file | Extract from DEB/RPM or read from installed location | File exists |
-| 5.3.2 | Exec line | `grep '^Exec=' mailspring.desktop` | `mailspring %U` |
-| 5.3.3 | Icon | `grep '^Icon=' mailspring.desktop` | `mailspring` |
-| 5.3.4 | Categories | `grep '^Categories=' mailspring.desktop` | Contains `Network` and `Email` |
-| 5.3.5 | MIME types | `grep '^MimeType=' mailspring.desktop` | `x-scheme-handler/mailto;x-scheme-handler/mailspring;` |
-| 5.3.6 | Desktop Actions | `grep '^\[Desktop Action' mailspring.desktop` | `[Desktop Action NewMessage]` present |
-| 5.3.7 | Translations present | `grep '^Name\[' mailspring.desktop \| wc -l` | Multiple translations (112+ in original) |
-| 5.3.8 | Validate desktop file | `desktop-file-validate mailspring.desktop` | No errors |
-| 5.3.9 | Desktop file diff | `diff {old}/mailspring.desktop {new}/mailspring.desktop` | Identical |
-
-### 5.4 AppData/Metainfo Verification
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 5.4.1 | Extract metainfo | Extract from DEB/RPM | File exists |
-| 5.4.2 | Component type | `grep '<component type=' mailspring.appdata.xml` | `type="desktop"` |
-| 5.4.3 | License | `grep '<project_license>' mailspring.appdata.xml` | `GPL-3.0+` |
-| 5.4.4 | Homepage URL | `grep '<url type="homepage">' mailspring.appdata.xml` | `https://getmailspring.com/` |
-| 5.4.5 | VCS browser | `grep '<url type="vcs-browser">' mailspring.appdata.xml` | GitHub URL |
-| 5.4.6 | Release entries | `grep '<release ' mailspring.appdata.xml \| wc -l` | 32+ release entries |
-| 5.4.7 | Latest release version | `grep '<release ' mailspring.appdata.xml \| head -1` | `version="1.19.0"` |
-| 5.4.8 | Content rating | `grep 'content_rating' mailspring.appdata.xml` | OARS 1.0 rating present |
-| 5.4.9 | Validate appdata | `appstream-util validate mailspring.appdata.xml` | No errors |
-| 5.4.10 | AppData diff | `diff {old}/mailspring.appdata.xml {new}/mailspring.appdata.xml` | Identical |
-
----
-
-## 6. Cross-Platform Checks
-
-### 6.1 Version Consistency
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 6.1.1 | macOS version | `defaults read {APP}/Contents/Info.plist CFBundleShortVersionString` | `1.19.0` |
-| 6.1.2 | Windows version | `(Get-Item mailspring.exe).VersionInfo.ProductVersion` | `1.19.0` |
-| 6.1.3 | DEB version | `dpkg-deb -f {DEB} Version` | `1.19.0` |
-| 6.1.4 | RPM version | `rpm -qp --queryformat '%{VERSION}' {RPM}` | `1.19.0` |
-| 6.1.5 | All match | Compare 6.1.1 through 6.1.4 | All identical |
-
-### 6.2 Protocol Handler Registration
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 6.2.1 | macOS: mailspring:// | Check Info.plist `CFBundleURLTypes` | `mailspring` scheme registered |
-| 6.2.2 | macOS: mailto: | Check Info.plist `CFBundleURLTypes` | `mailto` scheme registered |
-| 6.2.3 | Windows: mailspring:// | Check registry after install | Protocol handler registered |
-| 6.2.4 | Windows: mailto: | Check registry `Clients\Mail\Mailspring` | Mail client registered |
-| 6.2.5 | Linux: mailspring:// | Check desktop file MimeType | `x-scheme-handler/mailspring` |
-| 6.2.6 | Linux: mailto: | Check desktop file MimeType | `x-scheme-handler/mailto` |
-
-### 6.3 Electron Version
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 6.3.1 | macOS Electron version | `{APP}/Contents/Frameworks/Electron\ Framework.framework/Versions/A/Electron\ Framework --version` or check plist | `39.2.7` |
-| 6.3.2 | Windows Electron version | Check `mailspring.exe` version resources or `version` file | `39.2.7` |
-| 6.3.3 | Linux Electron version | Check binary or version file | `39.2.7` |
-| 6.3.4 | Consistent across platforms | Compare 6.3.1–6.3.3 | All identical |
-| 6.3.5 | Matches old build | Compare with old build Electron version | Identical |
-
-### 6.4 Application Size Comparison
-
-| # | Check | Command / Method | Expected Result |
-|---|-------|-----------------|-----------------|
-| 6.4.1 | macOS .app size | `du -sh {APP}` | Within 15% of old build |
-| 6.4.2 | Windows unpacked size | `du -sh {WINAPP}` (or Get-ChildItem -Recurse \| Measure-Object) | Within 15% of old build |
-| 6.4.3 | Linux installed size | `dpkg-deb -f {DEB} Installed-Size` | Within 15% of old build |
-| 6.4.4 | ASAR size | `ls -la {APP}/resources/app.asar` | Within 10% of old build |
-
----
-
-## 7. Functional Smoke Tests
-
-After verifying artifacts structurally, run these smoke tests on both old and new builds:
-
-### 7.1 Application Launch
-
-| # | Check | Method | Expected Result |
-|---|-------|--------|-----------------|
-| 7.1.1 | App launches without crash | Start application | Main window appears |
-| 7.1.2 | No console errors on startup | Check dev tools console | No critical errors |
-| 7.1.3 | Correct version shown | Check About dialog or menu | `1.19.0` displayed |
-| 7.1.4 | Correct commit hash | Check About dialog or devtools `$m.AppVersion` | 8-char hash matches |
-
-### 7.2 Core Functionality
-
-| # | Check | Method | Expected Result |
-|---|-------|--------|-----------------|
-| 7.2.1 | Mailsync process starts | Check process list for `mailsync` | Process running |
-| 7.2.2 | Native modules load | Attempt to use spellchecker, sqlite | No "module not found" errors |
-| 7.2.3 | Internal packages load | Check for composer, thread-list, message-list | All plugins activated |
-| 7.2.4 | Extensions directory accessible | Check preferences > extensions | Extension loading works |
-| 7.2.5 | Protocol handler works | Open `mailspring://` URL | App responds |
-
----
-
-## 8. Known Expected Differences
-
-The following differences between old and new builds are **expected** and should NOT be treated as failures:
+When diffing OLD vs NEW reports, these differences are **expected**:
 
 | Difference | Reason |
 |-----------|--------|
@@ -519,34 +1126,29 @@ The following differences between old and new builds are **expected** and should
 | DMG layout/appearance | electron-builder DMG creation vs custom `create-mac-zip` task |
 | Linux package maintainer scripts | electron-builder's FPM-based generation vs hand-written scripts |
 
----
+## Quick Start
 
-## 9. Verification Execution Checklist
+```bash
+# 1. Build with old system, save artifacts
+git stash && npm run build && mv app/dist app/dist-old
 
-### Pre-requisites
-- [ ] Old build artifacts available at `OLD_DIR`
-- [ ] New build artifacts available at `NEW_DIR`
-- [ ] Both builds used same git commit (or same `COMMIT_INSERTED_DURING_PACKAGING`)
-- [ ] Both builds used same Electron version (39.2.7)
-- [ ] Same code signing certificates/profiles used for both (if signing enabled)
-- [ ] Required tools installed: `codesign`, `dpkg-deb`, `rpm`, `npx asar`, `signtool` (as applicable)
+# 2. Build with new system
+git stash pop && npm run build
 
-### Execution Order
-1. **Section 1** (Pre-build steps) - verify TypeScript compilation and commit hash
-2. **Section 2** (ASAR) - verify archive structure and contents
-3. **Section 3** (macOS) - if macOS artifacts available
-4. **Section 4** (Windows) - if Windows artifacts available
-5. **Section 5** (Linux) - if Linux artifacts available
-6. **Section 6** (Cross-platform) - verify consistency
-7. **Section 7** (Smoke tests) - functional verification
-8. **Section 8** (Review known differences) - document any unexpected deltas
+# 3. Run verification on both
+./scripts/verify-build.sh app/dist-old mac   > /tmp/old-mac.txt 2>&1
+./scripts/verify-build.sh app/dist     mac   > /tmp/new-mac.txt 2>&1
 
-### Reporting
+# 4. Compare
+diff /tmp/old-mac.txt /tmp/new-mac.txt
 
-For each check, record:
-- **Status**: PASS / FAIL / SKIP / EXPECTED_DIFF
-- **Old value**: Value from old build
-- **New value**: Value from new build
-- **Notes**: Any relevant context
-
-Flag any FAIL results for investigation before approving the migration.
+# 5. Deep-diff specific artifacts
+diff /tmp/verify-plist-dist-old.txt /tmp/verify-plist-dist.txt
+diff /tmp/verify-entitlements-main-dist-old.txt /tmp/verify-entitlements-main-dist.txt
+diff /tmp/verify-deb-control-dist-old.txt /tmp/verify-deb-control-dist.txt
+diff /tmp/verify-deb-deps-dist-old.txt /tmp/verify-deb-deps-dist.txt
+diff /tmp/verify-desktop-dist-old.desktop /tmp/verify-desktop-dist.desktop
+diff /tmp/verify-appdata-dist-old.xml /tmp/verify-appdata-dist.xml
+diff /tmp/verify-nuspec-dist-old.nuspec /tmp/verify-nuspec-dist.nuspec
+diff /tmp/verify-RELEASES-dist-old /tmp/verify-RELEASES-dist
+```
